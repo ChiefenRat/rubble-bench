@@ -29,3 +29,11 @@
   - `v=0.60, b=0.45`: `E_diss` increased `0.501 → 0.697` (**+39.1%**), `E_spin = 1.19e-02`, `w_max = 3.53`, `dL_tot = 1.2e-16`.
   - `v=1.40, b=0.00`: `E_diss` increased `0.853 → 1.100` (**+29.0%**), `E_spin = 6.19e-04`, `w_max = 0.76`, `dL_tot = 4.4e-17`.
   - `v=1.40, b=0.45`: `E_diss` increased `0.652 → 0.858` (**+31.6%**), `E_spin = 1.38e-02`, `w_max = 3.00`, `dL_tot = 8.9e-17`.
+
+## F-005 (2026-12-28) — Full 96-Row Frictionless vs. Frictional Rubble-Pile Outcome Map
+- **Version:** v0.6.0 (`641beed`)
+- **Sweep ID:** `rubble_p5a_full_20261228T052414Z` (`results.csv`, `sha256=541a8d9b83f9...`, 96 rows, 58.85s)
+- **Outcome counts:** `merger=89`, `hit_and_run=5`, `partial_disruption=1`, `catastrophic_disruption=1`
+- **Conservation:** `|dL_tot| <= 4.5e-16` across all 96 runs (machine precision).
+- **Key signal (friction shifts the disruption boundary):** At `v=2.20`, frictionless runs (`mu=0.00, 0.00`) yielded 6 non-mergers (4 hit-and-run, 1 partial at `M_lr=0.75`, 1 catastrophic at `M_lr=0.42`), while frictional runs (`mu=0.50, 0.05`) yielded only 1 hit-and-run (`v=2.20, b=0.50`) and merged all remaining cases while spinning particles up to `w_max=8.19`.
+- **Next sweep:** Extend `v_imp` above `2.20` (e.g., `2.0 -> 5.0`) to map the full merger / hit-and-run / catastrophic-disruption phase boundary with and without friction.
