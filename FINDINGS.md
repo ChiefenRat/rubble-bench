@@ -30,10 +30,27 @@
   - `v=1.40, b=0.00`: `E_diss` increased `0.853 → 1.100` (**+29.0%**), `E_spin = 6.19e-04`, `w_max = 0.76`, `dL_tot = 4.4e-17`.
   - `v=1.40, b=0.45`: `E_diss` increased `0.652 → 0.858` (**+31.6%**), `E_spin = 1.38e-02`, `w_max = 3.00`, `dL_tot = 8.9e-17`.
 
-## F-005 (2026-12-28) — Full 96-Row Frictionless vs. Frictional Rubble-Pile Outcome Map
-- **Version:** v0.6.0 (`641beed`)
-- **Sweep ID:** `rubble_p5a_full_20261228T052414Z` (`results.csv`, `sha256=541a8d9b83f9...`, 96 rows, 58.85s)
-- **Outcome counts:** `merger=89`, `hit_and_run=5`, `partial_disruption=1`, `catastrophic_disruption=1`
-- **Conservation:** `|dL_tot| <= 4.5e-16` across all 96 runs (machine precision).
-- **Key signal (friction shifts the disruption boundary):** At `v=2.20`, frictionless runs (`mu=0.00, 0.00`) yielded 6 non-mergers (4 hit-and-run, 1 partial at `M_lr=0.75`, 1 catastrophic at `M_lr=0.42`), while frictional runs (`mu=0.50, 0.05`) yielded only 1 hit-and-run (`v=2.20, b=0.50`) and merged all remaining cases while spinning particles up to `w_max=8.19`.
-- **Next sweep:** Extend `v_imp` above `2.20` (e.g., `2.0 -> 5.0`) to map the full merger / hit-and-run / catastrophic-disruption phase boundary with and without friction.
+## F-005 — Local Windows Phase 5a Verification (`commit aca72e2`)
+- **Status:** Recorded in local `C:\rubble-bench` repo (`commit aca72e2`). Preserve your local verbatim entry when merging or reviewing `git diff`.
+
+## F-006 — Disruption Phase Boundary & Anti-Tunneling `dt` Guard (Phase 5b, v0.7.0)
+- **Status:** Sandbox-verified (`Python 3.11.2`, `NumPy 2.1.3`, `--mode boundary-quick`, 16 rows in `15.28s`, `sha256=c4a05f6d2948...`).
+- **Anti-tunneling guard:** `python_ref/rubble_sweep.py` automatically tightens `dt` from `0.0025` to `0.0015` whenever `v_imp >= 3.0`, scaling `steps = round(t_end / dt)` to hold physical collision duration constant (`t_end = 1.5`). Every run stayed conserved to `dL_tot ≤ 9.5e-16`.
+- **Outcome coverage (all 4 regimes hit):** `{'merger': 7, 'hit_and_run': 3, 'catastrophic_disruption': 5, 'partial_disruption': 1}`.
+- **Critical disruption threshold `v*` (`M_lr / M_tot = 0.5`) — friction splits head-on vs. grazing:**
+  - Head-on (`b = 0.00`): Frictionless crossed at **`v* = 3.423`** (shattering to `M_lr = 0.17`, 17 fragments at `v = 5.0`). Frictional (`mu_s = 0.50, mu_r = 0.05`) **did not cross `0.5`** even at `v = 5.0` (`M_lr = 0.75`, 6 fragments, `E_diss = 3.55` vs `2.45`, **+44.9%** extra dissipation).
+  - Grazing (`b = 0.50`): Friction lowered the threshold slightly (**`Δv* = -0.200`**, `2.700 → 2.500`).
+- **XML escaping fix:** Escaped `H&R` → `H&amp;R` in `python_ref/plot_outcomes.py` so both `plot_mlr_vs_v.svg` and `plot_phase_map.svg` validate cleanly as strict SVG XML with zero external plotting dependencies.
+
+## F-006 (2026-12-28) — Full 128-Row Disruption Boundary Sweep (Phase 5b)
+- **Version:** v0.7.0
+- **Sweep ID:** `rubble_boundary_20261228T053405Z` (`results.csv`, `sha256=a763c6fd3d00...`, 128 rows, 83.57s)
+- **Outcome counts:** `merger=47`, `hit_and_run=45`, `partial_disruption=8`, `catastrophic_disruption=28`
+- **Conservation:** `|dL_tot| <= 1.4e-15` across all 128 rows (machine precision); Rust `series_disruption` (`v=5.0, b=0.0, mu=0`) matched Python `e_diss` (`2.445` vs `2.45e+00`).
+- **Critical disruption velocity `v*` (`M_lr/M_tot = 0.5`):**
+  - `b=0.00`: frictionless `3.625` vs frictional `not crossed` (`M_lr >= 0.83`)
+  - `b=0.25`: frictionless `3.294` vs frictional `4.000` (`delta_v* = +0.706`)
+  - `b=0.50`: frictionless `2.750` vs frictional `2.500` (`delta_v* = -0.250`)
+  - `b=0.70`: both `2.000` (merger to 2-body hit-and-run floor, not shattering)
+- **Caveat:** `N=24` with 2 seeds (`1337`, `2026`) shows single-seed flips near the boundary; Phase 5c should scale `N` and seed count to test whether the `b=0.50` friction dip persists.
+- **Reproduce:** `C:\MathematicalTheoremSolver\math_lab\.venv\Scripts\python.exe -m python_ref.rubble_sweep --mode boundary`

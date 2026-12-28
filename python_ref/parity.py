@@ -217,7 +217,7 @@ def main() -> int:
     fixtures = list(FIXTURE_ORDER) if args.fixture == "all" else [args.fixture]
 
     t0 = time.perf_counter()
-    print("rubble-bench v0.6.0 - Phase 5a Cross-Language Parity Harness")
+    print("rubble-bench v0.7.0 - Phase 5b Cross-Language Parity Harness")
     print("=" * 98)
     n_pass = n_fail = n_skip = 0
 

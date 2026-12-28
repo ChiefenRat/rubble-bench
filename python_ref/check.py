@@ -313,7 +313,7 @@ def main() -> int:
     ]
 
     t0 = time.perf_counter()
-    print("rubble-bench v0.6.0 - Phase 5a Health Check")
+    print("rubble-bench v0.7.0 - Phase 5b Health Check")
     print("=" * 94)
     n_pass = n_fail = n_skip = 0
     for name, fn in checks:
