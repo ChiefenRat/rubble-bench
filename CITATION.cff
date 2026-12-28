@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use this software or benchmark datasets, please cite it as below."
+title: "rubble-bench: Decoupled N-body and SSDEM Rubble-Pile Precision-Benchmark Suite"
+version: 1.0.0
+date-released: 2026-12-28
+license: MIT
+authors:
+  - given-names: Caden
+abstract: >
+  Decoupled, reproducible N-body and soft-sphere DEM (SSDEM) rubble-pile
+  precision-benchmark suite pairing a zero-dependency Rust core (fp64/fp32)
+  with a Python/REBOUND 5.2.5 reference, immutable SHA-256 JSON snapshots
+  (Schema v1.0), pure-stdlib SVG convergence plots, and a detached Godot 4.8
+  Forward+ replay viewer.
+keywords:
+  - n-body
+  - ssdem
+  - rubble-pile
+  - floating-point-precision
+  - reproducibility
+  - rust
+  - benchmark
