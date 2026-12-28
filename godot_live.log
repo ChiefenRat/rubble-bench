@@ -1,0 +1,8 @@
+Godot Engine v4.8.stable.official.6b1d9928d - https://godotengine.org
+Vulkan 1.4.357 - Forward+ - Using Device #0: NVIDIA - NVIDIA GeForce RTX 4060
+
+WARNING: Unable to set TCP no delay option.
+   at: set_tcp_no_delay_enabled (drivers/windows/net_socket_winsock.cpp:545)
+   GDScript backtrace (most recent call first):
+       [0] connect_to_server (res://scripts/LiveClient.gd:31)
+       [1] _ready (res://scripts/ReplayViewer.gd:108)

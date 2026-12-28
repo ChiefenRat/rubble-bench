@@ -1,6 +1,6 @@
 [gd_scene load_steps=2 format=3]
 
-[ext_resource type="Script" path="res://scripts/ReplayViewer.gd" id="1_replay_viewer"]
+[ext_resource type="Script" path="res://scripts/ReplayViewer.gd" id="1_viewer"]
 
 [node name="Main" type="Node3D"]
-script = ExtResource("1_replay_viewer")
+script = ExtResource("1_viewer")

@@ -96,13 +96,42 @@ pub fn damping_from_restitution(k_n: f64, e_n: f64, m_eff: f64) -> f64 {
         * ((m_eff * k_n) / (std::f64::consts::PI * std::f64::consts::PI + ln_e * ln_e)).sqrt()
 }
 
-fn contact_forces_f64(
+/// Compute SSDEM contact forces with an optional explicit-step no-overshoot impulse clamp.
+/// When `clamp_dt == 0.0`, behavior is identical to `contact_forces_f64` (preserving v1/v2 parity).
+pub fn contact_forces_f64(
     positions: &[[f64; 3]],
     velocities: &[[f64; 3]],
     omega: &[[f64; 3]],
     masses: &[f64],
     radii: &[f64],
     params: &ContactParams,
+) -> (Vec<[f64; 3]>, Vec<[f64; 3]>, f64, f64, usize) {
+    contact_forces_impl(positions, velocities, omega, masses, radii, params, 0.0)
+}
+
+/// Same as `contact_forces_f64`, but clamps tangential sliding force and rolling torque
+/// to half the exact two-sphere zero-slip impulse limit for step size `clamp_dt > 0.0`.
+/// Prevents explicit-Verlet spin pumping at high `mu_s` while conserving `L_tot` identically.
+pub fn contact_forces_clamped_f64(
+    positions: &[[f64; 3]],
+    velocities: &[[f64; 3]],
+    omega: &[[f64; 3]],
+    masses: &[f64],
+    radii: &[f64],
+    params: &ContactParams,
+    clamp_dt: f64,
+) -> (Vec<[f64; 3]>, Vec<[f64; 3]>, f64, f64, usize) {
+    contact_forces_impl(positions, velocities, omega, masses, radii, params, clamp_dt)
+}
+
+fn contact_forces_impl(
+    positions: &[[f64; 3]],
+    velocities: &[[f64; 3]],
+    omega: &[[f64; 3]],
+    masses: &[f64],
+    radii: &[f64],
+    params: &ContactParams,
+    clamp_dt: f64,
 ) -> (Vec<[f64; 3]>, Vec<[f64; 3]>, f64, f64, usize) {
     let n = positions.len();
     let mut acc = vec![[0.0_f64; 3]; n];
@@ -227,7 +256,15 @@ fn contact_forces_f64(
                     let mut fty = -gamma_t * vty;
                     let mut ftz = -gamma_t * vtz;
                     let ft_norm = (ftx * ftx + fty * fty + ftz * ftz).sqrt();
-                    let ft_max = mu_s * f_n_load;
+                    let mut ft_max = mu_s * f_n_load;
+                    if clamp_dt > 0.0 {
+                        let vt_norm = (vtx * vtx + vty * vty + vtz * vtz).sqrt();
+                        let inv_mt = inv_mi + inv_mj + d_i * d_i * inv_ii + d_j * d_j * inv_ij;
+                        let ft_imp = (0.5 / inv_mt) * vt_norm / clamp_dt;
+                        if ft_imp < ft_max {
+                            ft_max = ft_imp;
+                        }
+                    }
                     if ft_norm > ft_max && ft_norm > 0.0 {
                         let scale = ft_max / ft_norm;
                         ftx *= scale;
@@ -267,7 +304,15 @@ fn contact_forces_f64(
                     let mut trz = -gamma_r * dwz;
                     let tr_norm = (trx * trx + try_ * try_ + trz * trz).sqrt();
                     let r_eff = (ri * rj) / r_sum;
-                    let tr_max = mu_r * f_n_load * r_eff;
+                    let mut tr_max = mu_r * f_n_load * r_eff;
+                    if clamp_dt > 0.0 {
+                        let dw_norm = (dwx * dwx + dwy * dwy + dwz * dwz).sqrt();
+                        let inv_ir = inv_ii + inv_ij;
+                        let tr_imp = (0.5 / inv_ir) * dw_norm / clamp_dt;
+                        if tr_imp < tr_max {
+                            tr_max = tr_imp;
+                        }
+                    }
                     if tr_norm > tr_max && tr_norm > 0.0 {
                         let scale = tr_max / tr_norm;
                         trx *= scale;

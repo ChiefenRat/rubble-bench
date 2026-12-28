@@ -1,989 +1,677 @@
 extends Node3D
-## rubble-bench Replay Viewer v0.5.1
-## 100% dumb Snapshot Schema v1.0 JSON replay viewer.
-## ZERO physics: no force integration, no collision detection, no state mutation.
 
-enum ColorMode {
-	CLUMP_HALF = 0,
-	SPEED = 1,
-}
+## rubble-bench v2.1.0 — Live Interactive & Snapshot Replay Viewer (Godot 4.8 Forward+)
+## Zero physics in GDScript. Supports:
+##   - Live TCP mode:   -- --live --port 9009
+##   - Replay mode:     -- --series <dir_of_step_*.json>
+##
+## Strictly avoids %e/%g format specifiers and int/int division warnings.
 
-const DEFAULT_FALLBACK_REL_PATH := "res://../runs/series_demo"
-const BASE_PLAYBACK_FPS := 12.0
-const MIN_RADIUS := 0.001
+const LiveClientScript = preload("res://scripts/LiveClient.gd")
+const COLOR_MODES: Array[String] = ["Source / Role", "Velocity", "Spin |omega|", "Cluster"]
 
-# Camera defaults
-var _cam_target := Vector3.ZERO
-var _cam_yaw := 0.65
-var _cam_pitch := 0.42
-var _cam_distance := 12.0
+var _live_client: Node
+var _is_live_mode: bool = false
+var _live_host: String = "127.0.0.1"
+var _live_port: int = 9009
 
-var _default_cam_target := Vector3.ZERO
-var _default_cam_yaw := 0.65
-var _default_cam_pitch := 0.42
-var _default_cam_distance := 12.0
+# Replay mode state
+var _series_files: Array[String] = []
+var _series_idx: int = 0
+var _series_playing: bool = true
+var _series_accum: float = 0.0
+var _series_fps: float = 24.0
 
-var _orbiting := false
-var _panning := false
+# Current frame data (strictly read-only visual state)
+var _scenario: String = "filled_impact"
+var _step: int = 0
+var _sim_time: float = 0.0
+var _e_tot: float = 0.0
+var _e_kin: float = 0.0
+var _e_diss: float = 0.0
+var _max_omega: float = 0.0
+var _dL: float = 0.0
+var _fragments: int = 0
+var _m_lr_frac: float = 1.0
+var _paused: bool = false
+var _recording: bool = false
+var _was_recording: bool = false
+var _record_frames: int = 0
+var _record_path: String = ""
+var _positions: Array = []
+var _velocities: Array = []
+var _radii: Array = []
+var _omegas: Array = []
+var _groups: Array = []
 
-# Playback state
-var _frame_paths: PackedStringArray = PackedStringArray()
-var _frame_cache: Dictionary = {}
-var _current_frame_idx := 0
-var _is_playing := false
-var _loop_enabled := true
-var _playback_speed := 1.0
-var _playback_accum := 0.0
-var _color_mode: int = ColorMode.CLUMP_HALF
-var _visual_radius_scale := 1.0
-var _current_series_dir := ""
-var _current_snapshot: Dictionary = {}
-var _updating_scrubber := false
+# Rendering
+var _multi_mesh_inst: MultiMeshInstance3D
+var _multi_mesh: MultiMesh
+var _trail_inst: MeshInstance3D
+var _trail_mesh: ImmediateMesh
+var _trail_history: Array = []
+var _max_trail_len: int = 24
+var _show_trails: bool = true
+var _follow_core: bool = false
+var _color_mode_idx: int = 0
 
-# 3D scene nodes
-var _camera: Camera3D
-var _sun: DirectionalLight3D
-var _fill_light: DirectionalLight3D
-var _world_env: WorldEnvironment
-var _axes_root: Node3D
-var _particles_mmi: MultiMeshInstance3D
-var _particles_mm: MultiMesh
+# Camera orbit state
+var _cam: Camera3D
+var _cam_target: Vector3 = Vector3.ZERO
+var _cam_yaw: float = 0.55
+var _cam_pitch: float = 0.38
+var _cam_dist: float = 5.4
+var _dragging: bool = false
+var _last_mouse: Vector2 = Vector2.ZERO
 
-# HUD nodes
-var _hud_layer: CanvasLayer
-var _path_edit: LineEdit
-var _load_button: Button
+# UI references
 var _status_label: Label
+var _hud_label: Label
+var _play_btn: Button
+var _hint_label: Label
+var _mu_slider: HSlider
+var _mu_val: Label
+var _cadh_slider: HSlider
+var _cadh_val: Label
+var _speed_slider: HSlider
+var _speed_val: Label
+var _connect_btn: Button
+var _record_btn: Button
 
-var _play_button: Button
-var _prev_button: Button
-var _next_button: Button
-var _loop_check: CheckButton
-var _scrubber: HSlider
-var _speed_option: OptionButton
-var _color_button: Button
-var _scale_slider: HSlider
-var _scale_value_label: Label
-var _telemetry_label: RichTextLabel
-
+func _format_sci(val: float, digits: int = 2) -> String:
+	if is_nan(val) or is_inf(val):
+		return str(val)
+	if abs(val) < 1e-30:
+		return "0.00e+00"
+	var sign_s: String = "-" if val < 0.0 else ""
+	var av: float = abs(val)
+	var exp_i: int = int(floor(log(av) / log(10.0)))
+	var mant: float = av / pow(10.0, float(exp_i))
+	if mant >= 10.0:
+		mant *= 0.1
+		exp_i += 1
+	elif mant < 1.0:
+		mant *= 10.0
+		exp_i -= 1
+	var exp_sign: String = "+" if exp_i >= 0 else "-"
+	var exp_abs: int = abs(exp_i)
+	var exp_s: String = ("%02d" % exp_abs)
+	var fmt: String = "%." + str(digits) + "f"
+	return sign_s + (fmt % mant) + "e" + exp_sign + exp_s
 
 func _ready() -> void:
-	_setup_3d_scene()
-	_setup_hud()
-	_update_camera_transform()
+	_setup_environment()
+	_setup_camera()
+	_setup_multimesh()
+	_setup_trails()
+	_setup_ui()
 
-	var initial_dir := _resolve_initial_series_dir()
-	_path_edit.text = initial_dir
-	load_series(initial_dir)
+	_live_client = LiveClientScript.new()
+	add_child(_live_client)
+	_live_client.frame_received.connect(_on_live_frame)
+	_live_client.status_changed.connect(_on_live_status)
 
+	_parse_cli_args()
+	if _is_live_mode:
+		_live_client.connect_to_server(_live_host, _live_port)
+	elif not _series_files.is_empty():
+		_load_series_frame(0)
+	else:
+		_hint_label.text = "Run: .\\start_live_sim.ps1  or  cargo run --release -- --live --port 9009"
+		_hint_label.visible = true
 
-func _process(delta: float) -> void:
-	if not _is_playing or _frame_paths.is_empty():
+func _parse_cli_args() -> void:
+	var args: PackedStringArray = OS.get_cmdline_user_args()
+	var i: int = 0
+	while i < args.size():
+		var a: String = args[i]
+		if a == "--live":
+			_is_live_mode = true
+		elif a == "--port" and i + 1 < args.size():
+			i += 1
+			_live_port = int(args[i])
+		elif a == "--host" and i + 1 < args.size():
+			i += 1
+			_live_host = args[i]
+		elif a == "--series" and i + 1 < args.size():
+			i += 1
+			_load_series_dir(args[i])
+		i += 1
+
+func _load_series_dir(dir_path: String) -> void:
+	_series_files.clear()
+	var dir: DirAccess = DirAccess.open(dir_path)
+	if dir == null:
+		_on_live_status(false, "Series dir not found: " + dir_path)
 		return
+	var names: Array[String] = []
+	dir.list_dir_begin()
+	var fn: String = dir.get_next()
+	while fn != "":
+		if not dir.current_is_dir() and fn.ends_with(".json") and fn.begins_with("step_"):
+			names.append(fn)
+		fn = dir.get_next()
+	dir.list_dir_end()
+	names.sort()
+	for name in names:
+		_series_files.append(dir_path.path_join(name))
+	_series_idx = 0
+	if not _series_files.is_empty():
+		_status_label.text = "REPLAY MODE (%d frames)" % _series_files.size()
+		_status_label.add_theme_color_override("font_color", Color(0.35, 0.80, 1.0))
 
-	var step_interval := 1.0 / (BASE_PLAYBACK_FPS * maxf(_playback_speed, 0.05))
-	_playback_accum += delta
-
-	if _playback_accum < step_interval:
+func _load_series_frame(idx: int) -> void:
+	if _series_files.is_empty():
 		return
-
-	var steps_to_advance := int(floor(_playback_accum / step_interval))
-	_playback_accum -= float(steps_to_advance) * step_interval
-
-	var next_idx := _current_frame_idx + steps_to_advance
-	var last_idx := _frame_paths.size() - 1
-
-	if next_idx > last_idx:
-		if _loop_enabled:
-			next_idx = next_idx % _frame_paths.size()
-		else:
-			next_idx = last_idx
-			_set_playing(false)
-
-	_show_frame(next_idx)
-
-
-func _unhandled_input(event: InputEvent) -> void:
-	# Keyboard shortcuts (ignored while typing inside the folder path LineEdit)
-	if event is InputEventKey and event.pressed and not event.echo:
-		if _path_edit != null and _path_edit.has_focus():
-			return
-
-		var key_event := event as InputEventKey
-		match key_event.keycode:
-			KEY_SPACE:
-				_toggle_play()
-				get_viewport().set_input_as_handled()
-			KEY_LEFT:
-				_step_frame(-1)
-				get_viewport().set_input_as_handled()
-			KEY_RIGHT:
-				_step_frame(1)
-				get_viewport().set_input_as_handled()
-			KEY_R:
-				_reset_camera()
-				get_viewport().set_input_as_handled()
-			KEY_ESCAPE:
-				if _path_edit != null:
-					_path_edit.release_focus()
+	var clamped: int = clampi(idx, 0, _series_files.size() - 1)
+	var f: FileAccess = FileAccess.open(_series_files[clamped], FileAccess.READ)
+	if f == null:
 		return
-
-	# Mouse camera controls
-	if event is InputEventMouseButton:
-		var mb := event as InputEventMouseButton
-		if mb.button_index == MOUSE_BUTTON_RIGHT or mb.button_index == MOUSE_BUTTON_LEFT:
-			_orbiting = mb.pressed
-			get_viewport().set_input_as_handled()
-		elif mb.button_index == MOUSE_BUTTON_MIDDLE:
-			_panning = mb.pressed
-			get_viewport().set_input_as_handled()
-		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
-			_cam_distance = maxf(0.15, _cam_distance * 0.88)
-			_update_camera_transform()
-			get_viewport().set_input_as_handled()
-		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
-			_cam_distance = minf(100000.0, _cam_distance * 1.14)
-			_update_camera_transform()
-			get_viewport().set_input_as_handled()
+	var txt: String = f.get_as_text()
+	f.close()
+	var parsed: Variant = JSON.parse_string(txt)
+	if typeof(parsed) != TYPE_DICTIONARY:
 		return
+	var d: Dictionary = parsed
+	_scenario = "replay"
+	_step = int(d.get("step", clamped))
+	_sim_time = float(d.get("time_code", 0.0))
+	var en: Dictionary = d.get("energy", {})
+	_e_tot = float(en.get("total", 0.0))
+	_e_kin = float(en.get("kinetic", 0.0))
+	_positions = d.get("positions", [])
+	_velocities = d.get("velocities", [])
+	_radii = d.get("radii", [])
+	_omegas = []
+	_groups = []
+	for k in range(_positions.size()):
+		_omegas.append([0.0, 0.0, 0.0])
+		_groups.append(0 if k < int(float(_positions.size()) * 0.5) else 1)
+	_apply_frame_visuals()
 
-	if event is InputEventMouseMotion:
-		var mm := event as InputEventMouseMotion
-		if _orbiting:
-			_cam_yaw -= mm.relative.x * 0.007
-			_cam_pitch = clampf(_cam_pitch + mm.relative.y * 0.007, -1.52, 1.52)
-			_update_camera_transform()
-			get_viewport().set_input_as_handled()
-		elif _panning:
-			var pan_scale := _cam_distance * 0.0014
-			var right := _camera.global_transform.basis.x
-			var up := _camera.global_transform.basis.y
-			_cam_target -= right * mm.relative.x * pan_scale
-			_cam_target += up * mm.relative.y * pan_scale
-			_update_camera_transform()
-			get_viewport().set_input_as_handled()
-
-
-# ------------------------------------------------------------------------------
-# 3D Scene Setup
-# ------------------------------------------------------------------------------
-
-func _setup_3d_scene() -> void:
-	# Dark neutral studio environment
-	_world_env = WorldEnvironment.new()
-	_world_env.name = "WorldEnvironment"
-	var env := Environment.new()
+func _setup_environment() -> void:
+	var we: WorldEnvironment = WorldEnvironment.new()
+	var env: Environment = Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.055, 0.068, 0.095, 1.0)
+	env.background_color = Color(0.03, 0.04, 0.07)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.55, 0.62, 0.72, 1.0)
-	env.ambient_light_energy = 0.65
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	_world_env.environment = env
-	add_child(_world_env)
+	env.ambient_light_color = Color(0.28, 0.34, 0.45)
+	env.ambient_light_energy = 0.75
+	env.glow_enabled = true
+	env.glow_intensity = 0.55
+	env.glow_bloom = 0.12
+	we.environment = env
+	add_child(we)
 
-	# Key + fill lighting
-	_sun = DirectionalLight3D.new()
-	_sun.name = "KeyLight"
-	_sun.rotation_degrees = Vector3(-42.0, 36.0, 0.0)
-	_sun.light_energy = 1.35
-	_sun.light_color = Color(1.0, 0.98, 0.95, 1.0)
-	add_child(_sun)
+	var key_light: DirectionalLight3D = DirectionalLight3D.new()
+	key_light.rotation_degrees = Vector3(-40.0, 35.0, 0.0)
+	key_light.light_energy = 1.6
+	key_light.light_color = Color(1.0, 0.96, 0.90)
+	add_child(key_light)
 
-	_fill_light = DirectionalLight3D.new()
-	_fill_light.name = "FillLight"
-	_fill_light.rotation_degrees = Vector3(32.0, -145.0, 0.0)
-	_fill_light.light_energy = 0.45
-	_fill_light.light_color = Color(0.68, 0.78, 1.0, 1.0)
-	add_child(_fill_light)
+	var fill_light: DirectionalLight3D = DirectionalLight3D.new()
+	fill_light.rotation_degrees = Vector3(25.0, -145.0, 0.0)
+	fill_light.light_energy = 0.55
+	fill_light.light_color = Color(0.55, 0.75, 1.0)
+	add_child(fill_light)
 
-	# Orbit camera
-	_camera = Camera3D.new()
-	_camera.name = "OrbitCamera"
-	_camera.fov = 52.0
-	_camera.near = 0.01
-	_camera.far = 200000.0
-	add_child(_camera)
-
-	# Subtle origin axes (X red, Y green, Z blue)
-	_axes_root = _build_origin_axes(2.0, 0.012)
-	add_child(_axes_root)
-
-	# MultiMesh particles renderer
-	_particles_mmi = MultiMeshInstance3D.new()
-	_particles_mmi.name = "ParticlesMultiMesh"
-
-	var sphere := SphereMesh.new()
-	sphere.radius = 1.0
-	sphere.height = 2.0
-	sphere.radial_segments = 16
-	sphere.rings = 10
-
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.roughness = 0.48
-	mat.metallic = 0.08
-	sphere.material = mat
-
-	_particles_mm = MultiMesh.new()
-	_particles_mm.transform_format = MultiMesh.TRANSFORM_3D
-	_particles_mm.use_colors = true
-	_particles_mm.mesh = sphere
-	_particles_mm.instance_count = 0
-
-	_particles_mmi.multimesh = _particles_mm
-	add_child(_particles_mmi)
-
-
-func _build_origin_axes(axis_length: float, thickness: float) -> Node3D:
-	var root := Node3D.new()
-	root.name = "OriginAxes"
-
-	var specs: Array = [
-		{"name": "AxisX", "size": Vector3(axis_length, thickness, thickness), "offset": Vector3(axis_length * 0.5, 0.0, 0.0), "color": Color(0.92, 0.28, 0.28, 0.78)},
-		{"name": "AxisY", "size": Vector3(thickness, axis_length, thickness), "offset": Vector3(0.0, axis_length * 0.5, 0.0), "color": Color(0.28, 0.88, 0.36, 0.78)},
-		{"name": "AxisZ", "size": Vector3(thickness, thickness, axis_length), "offset": Vector3(0.0, 0.0, axis_length * 0.5), "color": Color(0.30, 0.55, 0.96, 0.78)},
-	]
-
-	for spec_var in specs:
-		var spec := spec_var as Dictionary
-		var mesh := BoxMesh.new()
-		mesh.size = spec["size"] as Vector3
-
-		var mat := StandardMaterial3D.new()
-		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		mat.albedo_color = spec["color"] as Color
-		mesh.material = mat
-
-		var mi := MeshInstance3D.new()
-		mi.name = str(spec["name"])
-		mi.mesh = mesh
-		mi.position = spec["offset"] as Vector3
-		root.add_child(mi)
-
-	# Tiny neutral origin marker
-	var origin_mesh := SphereMesh.new()
-	origin_mesh.radius = thickness * 2.2
-	origin_mesh.height = thickness * 4.4
-	var origin_mat := StandardMaterial3D.new()
-	origin_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	origin_mat.albedo_color = Color(0.92, 0.94, 0.98, 0.9)
-	origin_mesh.material = origin_mat
-	var origin_mi := MeshInstance3D.new()
-	origin_mi.name = "OriginDot"
-	origin_mi.mesh = origin_mesh
-	root.add_child(origin_mi)
-
-	return root
-
+func _setup_camera() -> void:
+	_cam = Camera3D.new()
+	_cam.fov = 52.0
+	_cam.near = 0.05
+	_cam.far = 200.0
+	add_child(_cam)
+	_update_camera_transform()
 
 func _update_camera_transform() -> void:
-	if _camera == null:
-		return
+	var cp: float = cos(_cam_pitch)
+	var offset: Vector3 = Vector3(
+		_cam_dist * cp * sin(_cam_yaw),
+		_cam_dist * sin(_cam_pitch),
+		_cam_dist * cp * cos(_cam_yaw)
+	)
+	_cam.global_position = _cam_target + offset
+	_cam.look_at(_cam_target, Vector3.UP)
 
-	var cos_pitch := cos(_cam_pitch)
-	var offset := Vector3(
-		sin(_cam_yaw) * cos_pitch,
-		sin(_cam_pitch),
-		cos(_cam_yaw) * cos_pitch
-	) * _cam_distance
+func _setup_multimesh() -> void:
+	var sphere: SphereMesh = SphereMesh.new()
+	sphere.radius = 1.0
+	sphere.height = 2.0
+	sphere.radial_segments = 18
+	sphere.rings = 10
 
-	_camera.global_position = _cam_target + offset
-	_camera.look_at(_cam_target, Vector3.UP)
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.roughness = 0.42
+	mat.metallic = 0.12
+	sphere.material = mat
 
+	_multi_mesh = MultiMesh.new()
+	_multi_mesh.transform_format = MultiMesh.TRANSFORM_3D
+	_multi_mesh.use_colors = true
+	_multi_mesh.instance_count = 0
+	_multi_mesh.mesh = sphere
 
-func _reset_camera() -> void:
-	_cam_target = _default_cam_target
-	_cam_yaw = _default_cam_yaw
-	_cam_pitch = _default_cam_pitch
-	_cam_distance = _default_cam_distance
-	_update_camera_transform()
+	_multi_mesh_inst = MultiMeshInstance3D.new()
+	_multi_mesh_inst.multimesh = _multi_mesh
+	add_child(_multi_mesh_inst)
 
+func _setup_trails() -> void:
+	_trail_mesh = ImmediateMesh.new()
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.vertex_color_use_as_albedo = true
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_trail_inst = MeshInstance3D.new()
+	_trail_inst.mesh = _trail_mesh
+	_trail_inst.material_override = mat
+	add_child(_trail_inst)
 
-func _fit_camera_to_snapshot(snapshot: Dictionary) -> void:
-	var positions_var: Variant = snapshot.get("positions", [])
-	var radii_var: Variant = snapshot.get("radii", [])
-	if not (positions_var is Array):
-		return
+func _setup_ui() -> void:
+	var layer: CanvasLayer = CanvasLayer.new()
+	add_child(layer)
 
-	var positions := positions_var as Array
-	if positions.is_empty():
-		return
+	# Top-left HUD & status
+	var hud_panel: PanelContainer = PanelContainer.new()
+	hud_panel.position = Vector2(14.0, 14.0)
+	layer.add_child(hud_panel)
 
-	var min_v := Vector3(INF, INF, INF)
-	var max_v := Vector3(-INF, -INF, -INF)
-	var radii: Array = radii_var as Array if radii_var is Array else []
-	var valid_count := 0
-
-	for i in range(positions.size()):
-		var p := _to_vec3(positions[i])
-		var r := _to_float(radii[i], 0.0) if i < radii.size() else 0.0
-		min_v.x = minf(min_v.x, p.x - r)
-		min_v.y = minf(min_v.y, p.y - r)
-		min_v.z = minf(min_v.z, p.z - r)
-		max_v.x = maxf(max_v.x, p.x + r)
-		max_v.y = maxf(max_v.y, p.y + r)
-		max_v.z = maxf(max_v.z, p.z + r)
-		valid_count += 1
-
-	if valid_count == 0:
-		return
-
-	var center := (min_v + max_v) * 0.5
-	var extent := max_v - min_v
-	var radius := maxf(extent.length() * 0.5, 1.0)
-
-	_default_cam_target = center
-	_default_cam_yaw = 0.65
-	_default_cam_pitch = 0.42
-	_default_cam_distance = clampf(radius * 2.6, 2.5, 50000.0)
-	_reset_camera()
-
-	# Rescale subtle origin axes relative to scene size so they stay legible
-	var axis_scale := clampf(radius * 0.55, 0.5, 500.0)
-	if _axes_root != null:
-		_axes_root.scale = Vector3.ONE * (axis_scale / 2.0)
-
-
-# ------------------------------------------------------------------------------
-# HUD Setup
-# ------------------------------------------------------------------------------
-
-func _setup_hud() -> void:
-	_hud_layer = CanvasLayer.new()
-	_hud_layer.name = "HUDLayer"
-	add_child(_hud_layer)
-
-	var root_ui := Control.new()
-	root_ui.name = "HUDRoot"
-	root_ui.set_anchors_preset(Control.PRESET_FULL_RECT)
-	root_ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hud_layer.add_child(root_ui)
-
-	var panel_style := _make_panel_style()
-
-	# Top bar: Series folder loader + status message
-	var top_panel := PanelContainer.new()
-	top_panel.name = "TopBar"
-	top_panel.add_theme_stylebox_override("panel", panel_style)
-	top_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	top_panel.anchor_left = 0.0
-	top_panel.anchor_right = 1.0
-	top_panel.offset_left = 12.0
-	top_panel.offset_top = 12.0
-	top_panel.offset_right = -12.0
-	root_ui.add_child(top_panel)
-
-	var top_vbox := VBoxContainer.new()
-	top_vbox.add_theme_constant_override("separation", 4)
-	top_panel.add_child(top_vbox)
-
-	var top_row := HBoxContainer.new()
-	top_row.add_theme_constant_override("separation", 8)
-	top_vbox.add_child(top_row)
-
-	var path_label := Label.new()
-	path_label.text = "Series:"
-	top_row.add_child(path_label)
-
-	_path_edit = LineEdit.new()
-	_path_edit.placeholder_text = "C:\\rubble-bench\\runs\\series_demo"
-	_path_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_path_edit.text_submitted.connect(_on_path_submitted)
-	top_row.add_child(_path_edit)
-
-	_load_button = Button.new()
-	_load_button.text = "Load"
-	_load_button.pressed.connect(_on_load_pressed)
-	top_row.add_child(_load_button)
-
-	_color_button = Button.new()
-	_color_button.text = "Color: Clump"
-	_color_button.tooltip_text = "Toggle coloring between Clump Half and Speed |v|"
-	_color_button.pressed.connect(_on_color_mode_pressed)
-	top_row.add_child(_color_button)
+	var hud_vbox: VBoxContainer = VBoxContainer.new()
+	hud_vbox.add_theme_constant_override("separation", 4)
+	hud_panel.add_child(hud_vbox)
 
 	_status_label = Label.new()
-	_status_label.text = "Ready."
-	_status_label.add_theme_color_override("font_color", Color(0.80, 0.87, 0.96, 1.0))
-	_status_label.add_theme_font_size_override("font_size", 12)
-	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	top_vbox.add_child(_status_label)
-
-	# Left read-only telemetry panel
-	var telemetry_panel := PanelContainer.new()
-	telemetry_panel.name = "TelemetryPanel"
-	telemetry_panel.add_theme_stylebox_override("panel", panel_style)
-	telemetry_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	telemetry_panel.offset_left = 12.0
-	telemetry_panel.offset_top = 86.0
-	telemetry_panel.custom_minimum_size = Vector2(280.0, 0.0)
-	root_ui.add_child(telemetry_panel)
-
-	var tel_vbox := VBoxContainer.new()
-	tel_vbox.add_theme_constant_override("separation", 6)
-	telemetry_panel.add_child(tel_vbox)
-
-	var tel_title := Label.new()
-	tel_title.text = "SNAPSHOT TELEMETRY (READ-ONLY)"
-	tel_title.add_theme_font_size_override("font_size", 11)
-	tel_title.add_theme_color_override("font_color", Color(0.62, 0.78, 0.98, 1.0))
-	tel_vbox.add_child(tel_title)
-
-	_telemetry_label = RichTextLabel.new()
-	_telemetry_label.bbcode_enabled = true
-	_telemetry_label.fit_content = true
-	_telemetry_label.scroll_active = false
-	_telemetry_label.selection_enabled = true
-	_telemetry_label.add_theme_font_size_override("normal_font_size", 13)
-	_telemetry_label.text = "No snapshot loaded."
-	tel_vbox.add_child(_telemetry_label)
-
-	# Subtle visual radius scale readout/slider (default 1.0x = exact radii[i])
-	var scale_row := HBoxContainer.new()
-	scale_row.add_theme_constant_override("separation", 6)
-	tel_vbox.add_child(scale_row)
-
-	var scale_label := Label.new()
-	scale_label.text = "Visual Scale:"
-	scale_label.add_theme_font_size_override("font_size", 12)
-	scale_row.add_child(scale_label)
-
-	_scale_slider = HSlider.new()
-	_scale_slider.min_value = 0.25
-	_scale_slider.max_value = 4.0
-	_scale_slider.step = 0.05
-	_scale_slider.value = 1.0
-	_scale_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_scale_slider.tooltip_text = "Visual-only radius multiplier (1.00x = exact radii[i]). Does not alter snapshot data."
-	_scale_slider.value_changed.connect(_on_scale_changed)
-	scale_row.add_child(_scale_slider)
-
-	_scale_value_label = Label.new()
-	_scale_value_label.text = "1.00x"
-	_scale_value_label.custom_minimum_size = Vector2(44.0, 0.0)
-	_scale_value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_scale_value_label.add_theme_font_size_override("font_size", 12)
-	scale_row.add_child(_scale_value_label)
-
-	var controls_hint := Label.new()
-	controls_hint.text = "Orbit: Drag | Pan: Mid-Drag | Zoom: Wheel | Reset: R"
-	controls_hint.add_theme_font_size_override("font_size", 11)
-	controls_hint.add_theme_color_override("font_color", Color(0.66, 0.72, 0.80, 0.9))
-	tel_vbox.add_child(controls_hint)
-
-	# Bottom playback bar
-	var bottom_panel := PanelContainer.new()
-	bottom_panel.name = "PlaybackBar"
-	bottom_panel.add_theme_stylebox_override("panel", panel_style)
-	bottom_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	bottom_panel.anchor_left = 0.0
-	bottom_panel.anchor_right = 1.0
-	bottom_panel.anchor_top = 1.0
-	bottom_panel.anchor_bottom = 1.0
-	bottom_panel.offset_left = 12.0
-	bottom_panel.offset_right = -12.0
-	bottom_panel.offset_top = -62.0
-	bottom_panel.offset_bottom = -12.0
-	root_ui.add_child(bottom_panel)
-
-	var bottom_row := HBoxContainer.new()
-	bottom_row.add_theme_constant_override("separation", 8)
-	bottom_panel.add_child(bottom_row)
-
-	_prev_button = Button.new()
-	_prev_button.text = "Prev"
-	_prev_button.tooltip_text = "Previous frame (Left Arrow)"
-	_prev_button.pressed.connect(func() -> void: _step_frame(-1))
-	bottom_row.add_child(_prev_button)
-
-	_play_button = Button.new()
-	_play_button.text = "Play"
-	_play_button.custom_minimum_size = Vector2(68.0, 0.0)
-	_play_button.tooltip_text = "Play / Pause (Space)"
-	_play_button.pressed.connect(_toggle_play)
-	bottom_row.add_child(_play_button)
-
-	_next_button = Button.new()
-	_next_button.text = "Next"
-	_next_button.tooltip_text = "Next frame (Right Arrow)"
-	_next_button.pressed.connect(func() -> void: _step_frame(1))
-	bottom_row.add_child(_next_button)
-
-	_scrubber = HSlider.new()
-	_scrubber.min_value = 0.0
-	_scrubber.max_value = 0.0
-	_scrubber.step = 1.0
-	_scrubber.value = 0.0
-	_scrubber.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_scrubber.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_scrubber.value_changed.connect(_on_scrubber_changed)
-	bottom_row.add_child(_scrubber)
-
-	var speed_label := Label.new()
-	speed_label.text = "Speed:"
-	speed_label.add_theme_font_size_override("font_size", 12)
-	bottom_row.add_child(speed_label)
-
-	_speed_option = OptionButton.new()
-	_speed_option.add_item("0.25x", 0)
-	_speed_option.add_item("0.5x", 1)
-	_speed_option.add_item("1x", 2)
-	_speed_option.add_item("2x", 3)
-	_speed_option.add_item("4x", 4)
-	_speed_option.select(2)
-	_speed_option.item_selected.connect(_on_speed_selected)
-	bottom_row.add_child(_speed_option)
-
-	_loop_check = CheckButton.new()
-	_loop_check.text = "Loop"
-	_loop_check.button_pressed = _loop_enabled
-	_loop_check.toggled.connect(_on_loop_toggled)
-	bottom_row.add_child(_loop_check)
-
-
-func _make_panel_style() -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.08, 0.10, 0.14, 0.84)
-	style.border_color = Color(0.30, 0.42, 0.58, 0.55)
-	style.border_width_left = 1
-	style.border_width_right = 1
-	style.border_width_top = 1
-	style.border_width_bottom = 1
-	style.corner_radius_top_left = 6
-	style.corner_radius_top_right = 6
-	style.corner_radius_bottom_left = 6
-	style.corner_radius_bottom_right = 6
-	style.content_margin_left = 10.0
-	style.content_margin_right = 10.0
-	style.content_margin_top = 7.0
-	style.content_margin_bottom = 7.0
-	return style
-
-
-# ------------------------------------------------------------------------------
-# CLI & Snapshot Series Loading
-# ------------------------------------------------------------------------------
-
-func _resolve_initial_series_dir() -> String:
-	var args := PackedStringArray()
-	args.append_array(OS.get_cmdline_user_args())
-	args.append_array(OS.get_cmdline_args())
-
-	for i in range(args.size()):
-		var arg := args[i]
-		if arg == "--series" and i + 1 < args.size():
-			return args[i + 1].strip_edges()
-		if arg.begins_with("--series="):
-			return arg.substr("--series=".length()).strip_edges()
-
-	return ProjectSettings.globalize_path(DEFAULT_FALLBACK_REL_PATH)
-
-
-func load_series(raw_path: String) -> void:
-	_set_playing(false)
-	_frame_paths = PackedStringArray()
-	_frame_cache.clear()
-	_current_frame_idx = 0
-	_current_snapshot = {}
-	_particles_mm.instance_count = 0
-
-	var dir_path := raw_path.strip_edges().trim_suffix("/").trim_suffix("\\")
-	_current_series_dir = dir_path
-
-	if dir_path.is_empty():
-		_set_status("Please enter a snapshot folder path (containing step_*.json files).", true)
-		_sync_scrubber_bounds()
-		_update_telemetry_empty()
-		return
-
-	var da := DirAccess.open(dir_path)
-	if da == null:
-		_set_status("Folder not found or unreadable: " + dir_path, true)
-		_sync_scrubber_bounds()
-		_update_telemetry_empty()
-		return
-
-	var matched: Array[String] = []
-	da.list_dir_begin()
-	var entry := da.get_next()
-	while not entry.is_empty():
-		if not da.current_is_dir() and entry.begins_with("step_") and entry.ends_with(".json"):
-			matched.append(dir_path.path_join(entry))
-		entry = da.get_next()
-	da.list_dir_end()
-
-	if matched.is_empty():
-		_set_status("Folder exists, but no step_*.json snapshots were found in: " + dir_path, true)
-		_sync_scrubber_bounds()
-		_update_telemetry_empty()
-		return
-
-	matched.sort_custom(_compare_step_filenames)
-	for fp in matched:
-		_frame_paths.append(fp)
-
-	_sync_scrubber_bounds()
-	_set_status("Loaded %d snapshot(s) from %s" % [_frame_paths.size(), dir_path], false)
-	_show_frame(0, true)
-
-
-func _compare_step_filenames(a: String, b: String) -> bool:
-	var idx_a := _extract_step_number(a.get_file())
-	var idx_b := _extract_step_number(b.get_file())
-	if idx_a >= 0 and idx_b >= 0 and idx_a != idx_b:
-		return idx_a < idx_b
-	return a.get_file().naturalnocasecmp_to(b.get_file()) < 0
-
-
-func _extract_step_number(filename: String) -> int:
-	if not filename.begins_with("step_") or not filename.ends_with(".json"):
-		return -1
-	var stem := filename.substr(5, filename.length() - 10)
-	if stem.is_valid_int():
-		return stem.to_int()
-	return -1
-
-
-func _load_snapshot_dict(idx: int) -> Dictionary:
-	if idx < 0 or idx >= _frame_paths.size():
-		return {}
-
-	if _frame_cache.has(idx):
-		return _frame_cache[idx] as Dictionary
-
-	var file_path := _frame_paths[idx]
-	var f := FileAccess.open(file_path, FileAccess.READ)
-	if f == null:
-		_set_status("Could not open snapshot file: " + file_path, true)
-		return {}
-
-	var raw_text := f.get_as_text()
-	f.close()
-
-	var json := JSON.new()
-	var err := json.parse(raw_text)
-	if err != OK:
-		_set_status("JSON parse error in %s (line %d): %s" % [file_path.get_file(), json.get_error_line(), json.get_error_message()], true)
-		return {}
-
-	if not (json.data is Dictionary):
-		_set_status("Snapshot root must be a JSON object: " + file_path.get_file(), true)
-		return {}
-
-	var data := json.data as Dictionary
-	_frame_cache[idx] = data
-	return data
-
-
-func _show_frame(idx: int, auto_fit: bool = false) -> void:
-	if _frame_paths.is_empty():
-		return
-
-	var clamped_idx := clampi(idx, 0, _frame_paths.size() - 1)
-	var snapshot := _load_snapshot_dict(clamped_idx)
-	if snapshot.is_empty():
-		return
-
-	_current_frame_idx = clamped_idx
-	_current_snapshot = snapshot
-
-	_updating_scrubber = true
-	_scrubber.value = float(clamped_idx)
-	_updating_scrubber = false
-
-	_render_snapshot(snapshot)
-	_update_telemetry(snapshot)
-
-	if auto_fit:
-		_fit_camera_to_snapshot(snapshot)
-
-
-func _render_snapshot(snapshot: Dictionary) -> void:
-	var positions_var: Variant = snapshot.get("positions", [])
-	var velocities_var: Variant = snapshot.get("velocities", [])
-	var radii_var: Variant = snapshot.get("radii", [])
-
-	if not (positions_var is Array):
-		_particles_mm.instance_count = 0
-		return
-
-	var positions := positions_var as Array
-	var velocities: Array = velocities_var as Array if velocities_var is Array else []
-	var radii: Array = radii_var as Array if radii_var is Array else []
-	var count := positions.size()
-
-	if _particles_mm.instance_count != count:
-		_particles_mm.instance_count = count
-
-	if count == 0:
-		return
-
-	# Compute speed range only when in Speed color mode
-	var max_speed := 0.0
-	if _color_mode == ColorMode.SPEED:
-		for i in range(count):
-			if i < velocities.size():
-				var spd := _to_vec3(velocities[i]).length()
-				if spd > max_speed:
-					max_speed = spd
-		if max_speed <= 1e-12:
-			max_speed = 1.0
-
-	var half_n := int(float(count) * 0.5)
-
-	for i in range(count):
-		var pos := _to_vec3(positions[i])
-		var raw_r := _to_float(radii[i], 0.1) if i < radii.size() else 0.1
-		var r := maxf(raw_r * _visual_radius_scale, MIN_RADIUS)
-
-		var basis := Basis().scaled(Vector3(r, r, r))
-		_particles_mm.set_instance_transform(i, Transform3D(basis, pos))
-
-		var col: Color
-		if _color_mode == ColorMode.CLUMP_HALF:
-			if i < half_n:
-				col = Color(0.24, 0.72, 0.98, 1.0)
+	_status_label.text = "DISCONNECTED"
+	_status_label.add_theme_color_override("font_color", Color(1.0, 0.42, 0.42))
+	hud_vbox.add_child(_status_label)
+
+	_hud_label = Label.new()
+	_hud_label.text = "rubble-bench v2.1.0 Live Viewer"
+	_hud_label.add_theme_font_size_override("font_size", 13)
+	hud_vbox.add_child(_hud_label)
+
+	_hint_label = Label.new()
+	_hint_label.text = ""
+	_hint_label.add_theme_font_size_override("font_size", 12)
+	_hint_label.add_theme_color_override("font_color", Color(0.95, 0.80, 0.40))
+	_hint_label.visible = false
+	hud_vbox.add_child(_hint_label)
+
+	# Right-side compact control panel
+	var ctrl_panel: PanelContainer = PanelContainer.new()
+	ctrl_panel.anchor_left = 1.0
+	ctrl_panel.anchor_right = 1.0
+	ctrl_panel.anchor_top = 0.0
+	ctrl_panel.anchor_bottom = 0.0
+	ctrl_panel.offset_left = -248.0
+	ctrl_panel.offset_right = -14.0
+	ctrl_panel.offset_top = 14.0
+	ctrl_panel.custom_minimum_size = Vector2(234.0, 0.0)
+	layer.add_child(ctrl_panel)
+
+	var vb: VBoxContainer = VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 6)
+	ctrl_panel.add_child(vb)
+
+	var title_lbl: Label = Label.new()
+	title_lbl.text = "Live Controls"
+	title_lbl.add_theme_font_size_override("font_size", 14)
+	vb.add_child(title_lbl)
+
+	_connect_btn = Button.new()
+	_connect_btn.text = "Connect Live (127.0.0.1:9009)"
+	_connect_btn.pressed.connect(func() -> void:
+		_is_live_mode = true
+		_live_client.connect_to_server(_live_host, _live_port)
+	)
+	vb.add_child(_connect_btn)
+
+	var scen_lbl: Label = Label.new()
+	scen_lbl.text = "Scenario"
+	scen_lbl.add_theme_font_size_override("font_size", 12)
+	vb.add_child(scen_lbl)
+
+	for pair in [
+		["Filled Impact", "filled_impact"],
+		["Tidal Disruption", "tidal_disruption"],
+		["Accretion Disk", "accretion_disk"],
+		["Binary Merger", "binary_merger"],
+	]:
+		var btn: Button = Button.new()
+		btn.text = pair[0]
+		var sc_id: String = pair[1]
+		btn.pressed.connect(func() -> void:
+			_trail_history.clear()
+			if _live_client.is_live_connected():
+				_live_client.send_command({"cmd": "reset", "scenario": sc_id})
+		)
+		vb.add_child(btn)
+
+	var row_btns: HBoxContainer = HBoxContainer.new()
+	row_btns.add_theme_constant_override("separation", 6)
+	vb.add_child(row_btns)
+
+	_play_btn = Button.new()
+	_play_btn.text = "Pause"
+	_play_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_play_btn.pressed.connect(_toggle_pause)
+	row_btns.add_child(_play_btn)
+
+	var reset_btn: Button = Button.new()
+	reset_btn.text = "Reset"
+	reset_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	reset_btn.pressed.connect(func() -> void:
+		_trail_history.clear()
+		if _live_client.is_live_connected():
+			_live_client.send_command({"cmd": "reset", "scenario": _scenario})
+		elif not _series_files.is_empty():
+			_series_idx = 0
+			_load_series_frame(0)
+	)
+	row_btns.add_child(reset_btn)
+
+	var imp_btn: Button = Button.new()
+	imp_btn.text = "Launch Impactor"
+	imp_btn.pressed.connect(func() -> void:
+		if _live_client.is_live_connected():
+			_live_client.send_command({"cmd": "spawn_impactor", "speed": 2.4})
+	)
+	vb.add_child(imp_btn)
+
+	_record_btn = Button.new()
+	_record_btn.text = "Record"
+	_record_btn.pressed.connect(func() -> void:
+		if _live_client.is_live_connected():
+			if _recording:
+				_live_client.send_command({"cmd": "stop_record"})
 			else:
-				col = Color(0.98, 0.56, 0.22, 1.0)
-		else:
-			var spd := _to_vec3(velocities[i]).length() if i < velocities.size() else 0.0
-			var t := clampf(spd / max_speed, 0.0, 1.0)
-			col = _speed_ramp_color(t)
+				_live_client.send_command({"cmd": "start_record"})
+	)
+	vb.add_child(_record_btn)
 
-		_particles_mm.set_instance_color(i, col)
+	# Friction slider
+	var mu_row: HBoxContainer = HBoxContainer.new()
+	vb.add_child(mu_row)
+	var mu_name: Label = Label.new()
+	mu_name.text = "Friction mu_s:"
+	mu_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	mu_name.add_theme_font_size_override("font_size", 12)
+	mu_row.add_child(mu_name)
+	_mu_val = Label.new()
+	_mu_val.text = "0.50"
+	_mu_val.add_theme_font_size_override("font_size", 12)
+	mu_row.add_child(_mu_val)
+	_mu_slider = HSlider.new()
+	_mu_slider.min_value = 0.0
+	_mu_slider.max_value = 1.5
+	_mu_slider.step = 0.05
+	_mu_slider.value = 0.50
+	_mu_slider.value_changed.connect(func(v: float) -> void:
+		_mu_val.text = "%.2f" % v
+		_send_params()
+	)
+	vb.add_child(_mu_slider)
 
+	# Cohesion slider
+	var c_row: HBoxContainer = HBoxContainer.new()
+	vb.add_child(c_row)
+	var c_name: Label = Label.new()
+	c_name.text = "Cohesion c_adh:"
+	c_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	c_name.add_theme_font_size_override("font_size", 12)
+	c_row.add_child(c_name)
+	_cadh_val = Label.new()
+	_cadh_val.text = "0.015"
+	_cadh_val.add_theme_font_size_override("font_size", 12)
+	c_row.add_child(_cadh_val)
+	_cadh_slider = HSlider.new()
+	_cadh_slider.min_value = 0.0
+	_cadh_slider.max_value = 0.15
+	_cadh_slider.step = 0.005
+	_cadh_slider.value = 0.015
+	_cadh_slider.value_changed.connect(func(v: float) -> void:
+		_cadh_val.text = "%.3f" % v
+		_send_params()
+	)
+	vb.add_child(_cadh_slider)
 
-func _speed_ramp_color(t: float) -> Color:
-	# Cool blue -> cyan -> gold -> warm coral
-	if t < 0.35:
-		return Color(0.18, 0.38, 0.92).lerp(Color(0.20, 0.85, 0.92), t / 0.35)
-	if t < 0.7:
-		return Color(0.20, 0.85, 0.92).lerp(Color(0.98, 0.86, 0.25), (t - 0.35) / 0.35)
-	return Color(0.98, 0.86, 0.25).lerp(Color(0.98, 0.28, 0.22), (t - 0.7) / 0.3)
+	# Speed slider
+	var s_row: HBoxContainer = HBoxContainer.new()
+	vb.add_child(s_row)
+	var s_name: Label = Label.new()
+	s_name.text = "Speed (time_scale):"
+	s_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	s_name.add_theme_font_size_override("font_size", 12)
+	s_row.add_child(s_name)
+	_speed_val = Label.new()
+	_speed_val.text = "1.0x"
+	_speed_val.add_theme_font_size_override("font_size", 12)
+	s_row.add_child(_speed_val)
+	_speed_slider = HSlider.new()
+	_speed_slider.min_value = 0.25
+	_speed_slider.max_value = 4.0
+	_speed_slider.step = 0.25
+	_speed_slider.value = 1.0
+	_speed_slider.value_changed.connect(func(v: float) -> void:
+		_speed_val.text = "%.2fx" % v
+		_send_params()
+	)
+	vb.add_child(_speed_slider)
 
+	var keys_lbl: Label = Label.new()
+	keys_lbl.text = "Drag: Orbit  Scroll: Zoom\nSpace: Play/Pause  C: Color\nT: Trails  F: Follow Core"
+	keys_lbl.add_theme_font_size_override("font_size", 11)
+	keys_lbl.add_theme_color_override("font_color", Color(0.68, 0.74, 0.85))
+	vb.add_child(keys_lbl)
 
-# ------------------------------------------------------------------------------
-# Telemetry Formatting
-# ------------------------------------------------------------------------------
+func _send_params() -> void:
+	if _live_client != null and _live_client.is_live_connected():
+		_live_client.send_command({
+			"cmd": "set_params",
+			"mu_s": _mu_slider.value,
+			"c_adh": _cadh_slider.value,
+			"time_scale": _speed_slider.value,
+		})
 
-func _update_telemetry_empty() -> void:
-	_telemetry_label.text = "[color=#b0b8c8]No snapshot loaded.[/color]"
+func _toggle_pause() -> void:
+	if _live_client.is_live_connected():
+		_paused = not _paused
+		_live_client.send_command({"cmd": "pause" if _paused else "resume"})
+		_play_btn.text = "Play" if _paused else "Pause"
+	elif not _series_files.is_empty():
+		_series_playing = not _series_playing
+		_play_btn.text = "Play" if not _series_playing else "Pause"
 
-
-func _update_telemetry(snapshot: Dictionary) -> void:
-	var frame_human := _current_frame_idx + 1
-	var total_frames := _frame_paths.size()
-	var step_val := str(snapshot.get("step", "—"))
-	var time_code_val := _format_number(snapshot.get("time_code", null))
-
-	var positions_var: Variant = snapshot.get("positions", [])
-	var n_val := (positions_var as Array).size() if positions_var is Array else 0
-
-	var seed_val := str(snapshot.get("seed", "—"))
-	var integrator_val := str(snapshot.get("integrator", "—"))
-	var precision_val := str(snapshot.get("precision", "—"))
-	var energy_str := _format_energy(snapshot.get("energy", null))
-
-	var p_vec := _to_vec3(snapshot.get("momentum", [0.0, 0.0, 0.0]))
-	var l_vec := _to_vec3(snapshot.get("angular_momentum", [0.0, 0.0, 0.0]))
-
-	var lines: Array[String] = [
-		"[b]Frame:[/b] %d / %d" % [frame_human, total_frames],
-		"[b]step:[/b] %s" % step_val,
-		"[b]time_code:[/b] %s" % time_code_val,
-		"[b]N:[/b] %d" % n_val,
-		"[b]seed:[/b] %s" % seed_val,
-		"[b]integrator:[/b] %s" % integrator_val,
-		"[b]precision:[/b] %s" % precision_val,
-		"[b]energy:[/b] %s" % energy_str,
-		"[b]|P|:[/b] %s" % _format_sci(p_vec.length(), true),
-		"[b]|L|:[/b] %s" % _format_sci(l_vec.length(), true),
-	]
-	_telemetry_label.text = "\n".join(lines)
-
-
-func _format_energy(energy_var: Variant) -> String:
-	if energy_var == null:
-		return "—"
-	if energy_var is float or energy_var is int:
-		return _format_sci(float(energy_var), true)
-	if energy_var is Dictionary:
-		var d := energy_var as Dictionary
-		var total_v: Variant = d.get("total", d.get("e_total", d.get("E", null)))
-		var ke_v: Variant = d.get("ke", d.get("kinetic", null))
-		var pe_v: Variant = d.get("pe", d.get("potential", null))
-		var parts: Array[String] = []
-		if total_v != null:
-			parts.append("total=%s" % _format_sci(_to_float(total_v, 0.0), true))
-		if ke_v != null:
-			parts.append("ke=%s" % _format_sci(_to_float(ke_v, 0.0), false))
-		if pe_v != null:
-			parts.append("pe=%s" % _format_sci(_to_float(pe_v, 0.0), false))
-		if not parts.is_empty():
-			return ", ".join(parts)
-		return str(d)
-	return str(energy_var)
-
-
-func _format_sci(val: float, use_four_decimals: bool = false) -> String:
-	if is_nan(val):
-		return "NaN"
-	if is_inf(val):
-		return "Inf" if val > 0.0 else "-Inf"
-	var a := absf(val)
-	if a == 0.0:
-		return "0.0000e+0" if use_four_decimals else "0.000e+0"
-	var exp_i := int(floor(log(a) / log(10.0)))
-	var mant := val / pow(10.0, float(exp_i))
-	var mant_abs := absf(mant)
-	if mant_abs >= 10.0:
-		mant = mant / 10.0
-		exp_i += 1
-	elif mant_abs < 1.0:
-		mant = mant * 10.0
-		exp_i -= 1
-	var mant_str := ("%.4f" % mant) if use_four_decimals else ("%.3f" % mant)
-	var sign_exp := "+" if exp_i >= 0 else ""
-	return "%se%s%d" % [mant_str, sign_exp, exp_i]
-
-
-func _format_number(val: Variant) -> String:
-	if val == null:
-		return "—"
-	if val is float or val is int:
-		var f := float(val)
-		if is_nan(f):
-			return "NaN"
-		if is_inf(f):
-			return "Inf" if f > 0.0 else "-Inf"
-		var a := absf(f)
-		if a == 0.0:
-			return "0"
-		if a >= 10000.0 or a < 0.001:
-			return _format_sci(f, false)
-		return "%.4f" % f
-	return str(val)
-
-
-func _to_float(val: Variant, fallback: float = 0.0) -> float:
-	if val is float or val is int:
-		var f := float(val)
-		if is_nan(f) or is_inf(f):
-			return fallback
-		return f
-	return fallback
-
-
-func _to_vec3(val: Variant) -> Vector3:
-	if val is Array:
-		var a := val as Array
-		var x := _to_float(a[0], 0.0) if a.size() > 0 else 0.0
-		var y := _to_float(a[1], 0.0) if a.size() > 1 else 0.0
-		var z := _to_float(a[2], 0.0) if a.size() > 2 else 0.0
-		return Vector3(x, y, z)
-	return Vector3.ZERO
-
-
-# ------------------------------------------------------------------------------
-# UI Handlers
-# ------------------------------------------------------------------------------
-
-func _set_status(msg: String, is_warning: bool) -> void:
-	if _status_label == null:
-		return
-	_status_label.text = msg
-	if is_warning:
-		_status_label.add_theme_color_override("font_color", Color(1.0, 0.78, 0.42, 1.0))
+func _on_live_status(connected: bool, message: String) -> void:
+	_status_label.text = message
+	if connected:
+		_status_label.add_theme_color_override("font_color", Color(0.32, 0.92, 0.48))
+		_hint_label.visible = false
 	else:
-		_status_label.add_theme_color_override("font_color", Color(0.76, 0.92, 0.80, 1.0))
+		_status_label.add_theme_color_override("font_color", Color(1.0, 0.42, 0.42))
+		_hint_label.text = "Hint: .\\rust_core\\target\\release\\rubble_bench_core.exe --live --port %d" % _live_port
+		_hint_label.visible = true
 
+func _on_live_frame(frame: Dictionary) -> void:
+	_scenario = str(frame.get("scenario", _scenario))
+	_step = int(frame.get("step", 0))
+	_sim_time = float(frame.get("t", 0.0))
+	_e_tot = float(frame.get("e_tot", 0.0))
+	_e_kin = float(frame.get("e_kin", 0.0))
+	_e_diss = float(frame.get("e_diss", 0.0))
+	_max_omega = float(frame.get("max_omega", 0.0))
+	_dL = float(frame.get("dL", 0.0))
+	_fragments = int(frame.get("fragments", 0))
+	_m_lr_frac = float(frame.get("m_lr_frac", 1.0))
+	_paused = bool(frame.get("paused", false))
+	_play_btn.text = "Play" if _paused else "Pause"
 
-func _sync_scrubber_bounds() -> void:
-	_updating_scrubber = true
-	if _frame_paths.is_empty():
-		_scrubber.min_value = 0.0
-		_scrubber.max_value = 0.0
-		_scrubber.value = 0.0
-		_scrubber.editable = false
+	_was_recording = _recording
+	_recording = bool(frame.get("recording", false))
+	_record_frames = int(frame.get("record_frames", 0))
+	_record_path = str(frame.get("record_path", _record_path))
+	if _recording:
+		_record_btn.text = "Stop Rec (%d)" % _record_frames
+		_record_btn.add_theme_color_override("font_color", Color(1.0, 0.35, 0.35))
+		_hint_label.text = "Recording -> %s" % _record_path
+		_hint_label.visible = true
 	else:
-		_scrubber.min_value = 0.0
-		_scrubber.max_value = float(_frame_paths.size() - 1)
-		_scrubber.value = float(_current_frame_idx)
-		_scrubber.editable = true
-	_updating_scrubber = false
+		_record_btn.text = "Record"
+		_record_btn.remove_theme_color_override("font_color")
+		if _was_recording and not _record_path.is_empty():
+			_hint_label.text = "Saved %d frames -> %s" % [_record_frames, _record_path]
+			_hint_label.visible = true
 
+	_positions = frame.get("pos", [])
+	_velocities = frame.get("vel", [])
+	_radii = frame.get("rad", [])
+	_omegas = frame.get("omega", [])
+	_groups = frame.get("group", [])
+	_apply_frame_visuals()
 
-func _on_path_submitted(new_text: String) -> void:
-	if _path_edit != null:
-		_path_edit.release_focus()
-	load_series(new_text)
+func _color_for_particle(i: int, grp: int) -> Color:
+	if grp == 2:
+		# Central star / planet accent
+		return Color(1.0, 0.72, 0.25) if _scenario == "accretion_disk" else Color(0.38, 0.62, 0.95)
+	if _color_mode_idx == 0:
+		# Source / Role
+		if grp == 0:
+			return Color(0.28, 0.78, 1.0)
+		elif grp == 1:
+			return Color(0.98, 0.56, 0.24)
+		elif grp == 3:
+			return Color(0.96, 0.30, 0.58)
+		return Color(0.85, 0.88, 0.92)
+	elif _color_mode_idx == 1:
+		# Velocity magnitude
+		var spd: float = 0.0
+		if i < _velocities.size():
+			var v: Array = _velocities[i]
+			spd = sqrt(float(v[0]) * float(v[0]) + float(v[1]) * float(v[1]) + float(v[2]) * float(v[2]))
+		var t: float = clampf(spd / 3.0, 0.0, 1.0)
+		return Color(0.15 + 0.85 * t, 0.85 - 0.55 * abs(t - 0.5) * 2.0, 1.0 - 0.85 * t)
+	elif _color_mode_idx == 2:
+		# Spin |omega|
+		var wm: float = 0.0
+		if i < _omegas.size():
+			var w: Array = _omegas[i]
+			wm = sqrt(float(w[0]) * float(w[0]) + float(w[1]) * float(w[1]) + float(w[2]) * float(w[2]))
+		var t2: float = clampf(wm / 8.0, 0.0, 1.0)
+		return Color(0.25 + 0.75 * t2, 0.30 + 0.60 * (1.0 - t2), 0.95 - 0.60 * t2)
+	# Cluster / radial distance proxy
+	var p: Array = _positions[i]
+	var r: float = sqrt(float(p[0]) * float(p[0]) + float(p[1]) * float(p[1]) + float(p[2]) * float(p[2]))
+	var tc: float = clampf(r / 3.5, 0.0, 1.0)
+	return Color(0.20 + 0.75 * tc, 0.85 - 0.45 * tc, 0.95 - 0.70 * tc)
 
+func _apply_frame_visuals() -> void:
+	var n: int = _positions.size()
+	if _multi_mesh.instance_count != n:
+		_multi_mesh.instance_count = n
+		_trail_history.clear()
 
-func _on_load_pressed() -> void:
-	if _path_edit != null:
-		_path_edit.release_focus()
-		load_series(_path_edit.text)
+	var com: Vector3 = Vector3.ZERO
+	var cur_pts: Array = []
+	for i in range(n):
+		var p: Array = _positions[i]
+		# Map sim (x, y, z) -> Godot (x, z, y) so orbital plane sits nicely horizontal
+		var pos: Vector3 = Vector3(float(p[0]), float(p[2]), float(p[1]))
+		var rad: float = float(_radii[i]) if i < _radii.size() else 0.08
+		var grp: int = int(_groups[i]) if i < _groups.size() else 0
+		var xform: Transform3D = Transform3D(Basis.IDENTITY.scaled(Vector3(rad, rad, rad)), pos)
+		_multi_mesh.set_instance_transform(i, xform)
+		_multi_mesh.set_instance_color(i, _color_for_particle(i, grp))
+		com += pos
+		cur_pts.append(pos)
 
+	if n > 0 and _follow_core:
+		_cam_target = _cam_target.lerp(com / float(n), 0.12)
+		_update_camera_transform()
 
-func _toggle_play() -> void:
-	if _frame_paths.is_empty():
-		return
-	_set_playing(not _is_playing)
-
-
-func _set_playing(playing: bool) -> void:
-	_is_playing = playing
-	_playback_accum = 0.0
-	if _play_button != null:
-		_play_button.text = "Pause" if _is_playing else "Play"
-
-
-func _step_frame(delta_frames: int) -> void:
-	if _frame_paths.is_empty():
-		return
-	_set_playing(false)
-	var target := _current_frame_idx + delta_frames
-	if _loop_enabled:
-		var count := _frame_paths.size()
-		target = ((target % count) + count) % count
+	# Update trails (sample up to 240 particles cleanly)
+	if _show_trails and n > 0:
+		_trail_history.append(cur_pts)
+		if _trail_history.size() > _max_trail_len:
+			_trail_history.pop_front()
+		_rebuild_trails(n)
 	else:
-		target = clampi(target, 0, _frame_paths.size() - 1)
-	_show_frame(target)
+		_trail_mesh.clear_surfaces()
 
+	var fps: int = int(Engine.get_frames_per_second())
+	_hud_label.text = (
+		"Scenario: %s   |   Color: %s\n" % [_scenario, COLOR_MODES[_color_mode_idx]]
+		+ "N=%d   step=%d   t=%.3f   FPS=%d\n" % [n, _step, _sim_time, fps]
+		+ "E_tot=%s   E_diss=%s\n" % [_format_sci(_e_tot, 2), _format_sci(_e_diss, 2)]
+		+ "max|w|=%.2f   |dL|=%s\n" % [_max_omega, _format_sci(_dL, 1)]
+		+ "Fragments: %d   |   M_lr: %.2f" % [_fragments, _m_lr_frac]
+	)
 
-func _on_scrubber_changed(value: float) -> void:
-	if _updating_scrubber or _frame_paths.is_empty():
+func _rebuild_trails(n: int) -> void:
+	_trail_mesh.clear_surfaces()
+	var h_len: int = _trail_history.size()
+	if h_len < 2:
 		return
-	_set_playing(false)
-	_show_frame(int(round(value)))
+	_trail_mesh.surface_begin(Mesh.PRIMITIVE_LINES)
+	var stride: int = 1 if n <= 120 else 2
+	for i in range(0, n, stride):
+		var grp: int = int(_groups[i]) if i < _groups.size() else 0
+		if grp == 2:
+			continue
+		var base_c: Color = _color_for_particle(i, grp)
+		for k in range(1, h_len):
+			var prev_frame: Array = _trail_history[k - 1]
+			var curr_frame: Array = _trail_history[k]
+			if i >= prev_frame.size() or i >= curr_frame.size():
+				continue
+			var alpha: float = float(k) / float(h_len) * 0.42
+			var c: Color = Color(base_c.r, base_c.g, base_c.b, alpha)
+			_trail_mesh.surface_set_color(c)
+			_trail_mesh.surface_add_vertex(prev_frame[i])
+			_trail_mesh.surface_set_color(c)
+			_trail_mesh.surface_add_vertex(curr_frame[i])
+	_trail_mesh.surface_end()
 
+func _process(delta: float) -> void:
+	if not _is_live_mode and not _series_files.is_empty() and _series_playing:
+		_series_accum += delta
+		var step_dt: float = 1.0 / maxf(_series_fps, 1.0)
+		if _series_accum >= step_dt:
+			_series_accum -= step_dt
+			_series_idx = (_series_idx + 1) % _series_files.size()
+			_load_series_frame(_series_idx)
 
-func _on_speed_selected(index: int) -> void:
-	var speeds: Array[float] = [0.25, 0.5, 1.0, 2.0, 4.0]
-	if index >= 0 and index < speeds.size():
-		_playback_speed = speeds[index]
-
-
-func _on_loop_toggled(pressed: bool) -> void:
-	_loop_enabled = pressed
-
-
-func _on_color_mode_pressed() -> void:
-	if _color_mode == ColorMode.CLUMP_HALF:
-		_color_mode = ColorMode.SPEED
-		_color_button.text = "Color: Speed"
-	else:
-		_color_mode = ColorMode.CLUMP_HALF
-		_color_button.text = "Color: Clump"
-	if not _current_snapshot.is_empty():
-		_render_snapshot(_current_snapshot)
-
-
-func _on_scale_changed(value: float) -> void:
-	_visual_radius_scale = value
-	if _scale_value_label != null:
-		_scale_value_label.text = "%.2fx" % value
-	if not _current_snapshot.is_empty():
-		_render_snapshot(_current_snapshot)
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb: InputEventMouseButton = event
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			_dragging = mb.pressed
+			_last_mouse = mb.position
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
+			_cam_dist = maxf(1.2, _cam_dist * 0.88)
+			_update_camera_transform()
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
+			_cam_dist = minf(32.0, _cam_dist * 1.14)
+			_update_camera_transform()
+	elif event is InputEventMouseMotion and _dragging:
+		var mm: InputEventMouseMotion = event
+		var d: Vector2 = mm.position - _last_mouse
+		_last_mouse = mm.position
+		_cam_yaw -= d.x * 0.0065
+		_cam_pitch = clampf(_cam_pitch + d.y * 0.0065, -1.45, 1.45)
+		_update_camera_transform()
+	elif event is InputEventKey and event.pressed and not event.echo:
+		var ek: InputEventKey = event
+		if ek.keycode == KEY_SPACE:
+			_toggle_pause()
+		elif ek.keycode == KEY_C:
+			_color_mode_idx = (_color_mode_idx + 1) % COLOR_MODES.size()
+			_apply_frame_visuals()
+		elif ek.keycode == KEY_T:
+			_show_trails = not _show_trails
+			if not _show_trails:
+				_trail_mesh.clear_surfaces()
+		elif ek.keycode == KEY_F:
+			_follow_core = not _follow_core
+			if not _follow_core:
+				_cam_target = Vector3.ZERO
+				_update_camera_transform()

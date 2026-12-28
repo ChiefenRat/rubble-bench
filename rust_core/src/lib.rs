@@ -2,6 +2,8 @@
 //! and deterministic fixtures matched bit-for-bit with `python_ref/`.
 
 pub mod contact;
+pub mod explorer;
+pub mod live;
 pub mod snapshot;
 
 /// Exact 64-bit SplitMix64 PRNG matching `python_ref/fixtures.py`.

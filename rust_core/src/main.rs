@@ -1,4 +1,4 @@
-//! CLI runner for `rubble_bench_core` (v0.8.1 — Phase 5d).
+//! CLI runner for `rubble_bench_core` (v3.0.3 — Autonomous Multi-Core Explorer).
 
 use std::env;
 use std::path::PathBuf;
@@ -8,6 +8,8 @@ use rubble_bench_core::contact::{
     build_rubble_pair, pile_geometry_metrics_f64, run_ssdem_verlet_f64,
     total_angular_momentum_with_spin_f64, ContactParams,
 };
+use rubble_bench_core::explorer::run_explorer;
+use rubble_bench_core::live::run_live_server;
 use rubble_bench_core::snapshot::{to_json_f32, to_json_f64, write_json_file};
 use rubble_bench_core::{
     build_fixture_f64, cast_to_f32, compute_conserved_f32, compute_conserved_f64,
@@ -33,6 +35,13 @@ struct CliArgs {
     mu_r: f64,
     v_imp: f64,
     impact_b: f64,
+    live: bool,
+    port: u16,
+    scenario: String,
+    explore: Option<String>,
+    threads: usize,
+    budget_sec: f64,
+    out_dir: Option<PathBuf>,
 }
 
 fn next_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
@@ -69,6 +78,13 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
     let mut mu_r: f64 = 0.0;
     let mut v_imp: f64 = 0.8;
     let mut impact_b: f64 = 0.2;
+    let mut live: bool = false;
+    let mut port: u16 = 9009;
+    let mut scenario: String = String::from("filled_impact");
+    let mut explore: Option<String> = None;
+    let mut threads: usize = 4;
+    let mut budget_sec: f64 = 60.0;
+    let mut out_dir: Option<PathBuf> = None;
 
     let mut i = 1usize;
     while i < args.len() {
@@ -154,6 +170,30 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
                 let v = next_value(args, &mut i, "--impact-b")?;
                 impact_b = v.parse::<f64>().map_err(|_| format!("Invalid --impact-b '{}'", v))?;
             }
+            "--live" => {
+                live = true;
+            }
+            "--port" => {
+                let v = next_value(args, &mut i, "--port")?;
+                port = v.parse::<u16>().map_err(|_| format!("Invalid --port '{}'", v))?;
+            }
+            "--scenario" => {
+                scenario = next_value(args, &mut i, "--scenario")?;
+            }
+            "--explore" => {
+                explore = Some(next_value(args, &mut i, "--explore")?);
+            }
+            "--threads" => {
+                let v = next_value(args, &mut i, "--threads")?;
+                threads = v.parse::<usize>().map_err(|_| format!("Invalid --threads '{}'", v))?;
+            }
+            "--budget-sec" => {
+                let v = next_value(args, &mut i, "--budget-sec")?;
+                budget_sec = v.parse::<f64>().map_err(|_| format!("Invalid --budget-sec '{}'", v))?;
+            }
+            "--out-dir" => {
+                out_dir = Some(PathBuf::from(next_value(args, &mut i, "--out-dir")?));
+            }
             "-h" | "--help" => {
                 print_usage();
                 process::exit(0);
@@ -187,11 +227,18 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
         mu_r,
         v_imp,
         impact_b,
+        live,
+        port,
+        scenario,
+        explore,
+        threads,
+        budget_sec,
+        out_dir,
     })
 }
 
 fn print_usage() {
-    println!("rubble_bench_core v0.8.1");
+    println!("rubble_bench_core v3.0.3");
     println!("Usage:");
     println!("  rubble_bench_core [--fixture kepler_e0|kepler_e05|fig8|plummer16|rubble_pair]");
     println!("                    [--precision fp64|fp32]");
@@ -200,11 +247,23 @@ fn print_usage() {
     println!("                    [--emit-snapshot <path>] [--emit-series <dir> --emit-every <K>]");
     println!("                    [--k-n <K> --e-n <E> --c-adh <C> --mu-s <MU_S> --mu-r <MU_R>]");
     println!("                    [--v-imp <V> --impact-b <B>]");
+    println!("  rubble_bench_core --live [--port 9009] [--scenario filled_impact|tidal_disruption|accretion_disk|binary_merger] [--seed <S>]");
+    println!("  rubble_bench_core --explore roche_breakup|ejecta_beta [--threads <K>] [--budget-sec <S>] [--out-dir <path>] [--seed <S>]");
 }
 
 fn run() -> Result<(), String> {
     let raw_args: Vec<String> = env::args().collect();
     let cli = parse_args(&raw_args)?;
+
+    if let Some(ref camp) = cli.explore {
+        let seed = cli.seed.unwrap_or(2026);
+        return run_explorer(camp, cli.threads, cli.budget_sec, cli.out_dir.as_deref(), seed);
+    }
+
+    if cli.live {
+        let seed = cli.seed.unwrap_or(1337);
+        return run_live_server(cli.port, &cli.scenario, seed);
+    }
 
     if cli.fixture_name == "rubble_pair" {
         let steps = cli.steps.unwrap_or(600);

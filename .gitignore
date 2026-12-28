@@ -12,3 +12,9 @@ target/
 runs/
 *.zip
 *.tmp
+
+FINDINGS.bak.md
+
+*.parquet
+
+*.csv
