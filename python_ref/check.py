@@ -20,7 +20,9 @@ import numpy as np
 
 from .contact import (
     ContactParams,
+    build_oblique_two_sphere_collision,
     build_two_sphere_collision,
+    total_angular_momentum_with_spin,
     run_ssdem_verlet,
     total_mechanical_energy,
 )
@@ -213,6 +215,55 @@ def _check_contact_cohesion_capture_vs_escape() -> Tuple[str, str, State, Dict[s
     )
 
 
+
+
+def _check_contact_oblique_friction_spin() -> Tuple[str, str, State, Dict[str, Any]]:
+    st0 = build_oblique_two_sphere_collision(v_normal=1.0, v_tangential=0.8, radius=0.25, separation_gap=0.05, mass=0.5)
+    w0 = np.zeros_like(st0.positions, dtype=np.float64)
+    _, p0, _ = compute_conserved(st0)
+    l0_tot = total_angular_momentum_with_spin(st0, w0)
+    params = ContactParams(k_n=500.0, e_n=0.7, c_adh=0.0, mu_s=0.5, mu_r=0.0, gamma_t=25.0, use_gravity=False)
+    res = run_ssdem_verlet(st0, steps=2000, dt_step=0.0002, softening_eps=0.0, params=params, initial_omega=w0)
+    _, p1, _ = compute_conserved(res.state)
+    l1_tot = total_angular_momentum_with_spin(res.state, res.omega)
+    dp = _vec_norm_diff(p1, p0)
+    dl_tot = _vec_norm_diff(l1_tot, l0_tot)
+    ok = res.max_omega > 0.1 and dp < 1e-13 and dl_tot < 1e-12
+    metrics = {"max_omega": res.max_omega, "e_spin": res.e_spin_final, "dP": dp, "dL_tot": dl_tot}
+    return (
+        "PASS" if ok else "FAIL",
+        f"max_w={res.max_omega:.3f}, E_spin={res.e_spin_final:.2e}, |dP|={dp:.1e}, |dL_tot|={dl_tot:.1e}",
+        res.state,
+        metrics,
+    )
+
+
+def _check_contact_rolling_resistance() -> Tuple[str, str, State, Dict[str, Any]]:
+    # Start two spheres barely overlapping with opposite initial spin about z
+    st0 = build_two_sphere_collision(v_impact=0.0, radius=0.25, separation_gap=-0.01, mass=0.5)
+    w0 = np.array([[0.0, 0.0, 2.0], [0.0, 0.0, -2.0]], dtype=np.float64)
+    _, p0, _ = compute_conserved(st0)
+    l0_tot = total_angular_momentum_with_spin(st0, w0)
+    params = ContactParams(k_n=500.0, e_n=0.5, c_adh=0.0, mu_s=0.0, mu_r=0.2, gamma_r=2.0, use_gravity=False)
+    res_mid = run_ssdem_verlet(st0, steps=100, dt_step=0.0002, softening_eps=0.0, params=params, initial_omega=w0)
+    res_end = run_ssdem_verlet(st0, steps=400, dt_step=0.0002, softening_eps=0.0, params=params, initial_omega=w0)
+    dw0 = float(np.linalg.norm(w0[1] - w0[0]))
+    dw_mid = float(np.linalg.norm(res_mid.omega[1] - res_mid.omega[0]))
+    dw_end = float(np.linalg.norm(res_end.omega[1] - res_end.omega[0]))
+    _, p1, _ = compute_conserved(res_end.state)
+    l1_tot = total_angular_momentum_with_spin(res_end.state, res_end.omega)
+    dp = _vec_norm_diff(p1, p0)
+    dl_tot = _vec_norm_diff(l1_tot, l0_tot)
+    ok = (dw_end < dw_mid < dw0) and dp < 1e-13 and dl_tot < 1e-12
+    metrics = {"dw0": dw0, "dw_mid": dw_mid, "dw_end": dw_end, "dP": dp, "dL_tot": dl_tot}
+    return (
+        "PASS" if ok else "FAIL",
+        f"d_omega: {dw0:.2f}->{dw_mid:.2f}->{dw_end:.2f}, |dP|={dp:.1e}, |dL_tot|={dl_tot:.1e}",
+        res_end.state,
+        metrics,
+    )
+
+
 def _check_rebound_diff() -> Tuple[str, str, State | None, Dict[str, Any]]:
     if not HAS_REBOUND:
         return "SKIP", "rebound not installed here (run in math_lab\\.venv for IAS15 cross-check)", None, {}
@@ -256,11 +307,13 @@ def main() -> int:
         ("contact_elastic_e1", _check_contact_elastic_e1),
         ("contact_inelastic_e05", _check_contact_inelastic_e05),
         ("contact_cohesion_capture_vs_escape", _check_contact_cohesion_capture_vs_escape),
+        ("contact_oblique_friction_spin", _check_contact_oblique_friction_spin),
+        ("contact_rolling_resistance", _check_contact_rolling_resistance),
         ("rebound_ias15_diff", _check_rebound_diff),
     ]
 
     t0 = time.perf_counter()
-    print("rubble-bench v0.4.0 - Phase 3 Health Check")
+    print("rubble-bench v0.6.0 - Phase 5a Health Check")
     print("=" * 94)
     n_pass = n_fail = n_skip = 0
     for name, fn in checks:
@@ -280,9 +333,9 @@ def main() -> int:
     print("=" * 94)
     print(f"Summary: {n_pass} PASS, {n_fail} FAIL, {n_skip} SKIP  ({elapsed:.2f}s)")
     if n_fail == 0:
-        print("Phase 3 Python reference health check PASSED.")
+        print("Phase 5a Python reference health check PASSED.")
         return 0
-    print("Phase 3 Python reference health check FAILED.")
+    print("Phase 5a Python reference health check FAILED.")
     return 1
 
 

@@ -17,3 +17,15 @@
   - Inelastic (`e_n = 0.5`): `e_meas = 0.500` (0.07% error), `E_balance_rel = 1.47e-03`, `|dP| = 0.00e+00`.
 - **Finding 2 (Repulsive clamp trap):** Clamping `f_raw = max(0, k_n*delta + gamma_n*v_rel_n)` while `delta > 0` cuts off contact forces prematurely, shifting measured restitution upward (`0.551` vs `0.500`) and discarding residual spring energy (`E_bal = 5.53e-02`). Defaulting `repulsive_clamp = False` preserves both exact restitution and energy accounting (`E_mech + E_diss = const`).
 - **Finding 3 (Cohesion & rubble-pile sweep):** With `c_adh = 2.0`, low-velocity impact (`v_imp = 0.25`) stays captured (`d = 0.496 <= 0.500`) while high-velocity impact (`v_imp = 2.0`) separates cleanly (`d = 0.858`). In the 6-run quick `rubble_pair` sweep (`N = 24`, `k_n = 200`, `e_n = 0.5`, `c_adh = 0.05`), momentum stayed conserved to `≤ 7.2e-16` and dissipation rose monotonically with impact speed (`E_diss = 0.495 → 0.690 → 0.954` at `b = 0.00`), shedding 1 → 3 fragments at higher speed.
+
+## F-004 — Sphere Spin, Coulomb Friction, Rolling Resistance & Exact `L_tot` Conservation (Phase 5a, v0.6.0)
+- **Status:** Sandbox-verified (`Python 3.11.2`, `NumPy 2.1.3`; ready to append local Windows `cargo test` results).
+- **Exact contact-plane lever arms:** Using `d_i = d * r_i / (r_i + r_j)` and `d_j = d * r_j / (r_i + r_j)` (so `d_i + d_j == d` even during overlap) guarantees `tau_i + tau_j = -(d n) x F_t`, canceling the orbital torque `+(d n) x F_t` identically to machine precision.
+- **Analytic spin & rolling tests:**
+  - Oblique 2-sphere friction bounce (`mu_s = 0.5, e_n = 0.7`): `max_omega = 1.277`, `E_spin = 2.04e-02`, `|dP| = 0.0e+00`, **`|dL_tot| = 5.8e-15`**.
+  - Rolling resistance (`mu_r = 0.2, gamma_r = 2.0`): relative spin decayed monotonically (`4.00 → 3.71 → 3.67`), `|dP| = 0.0e+00`, **`|dL_tot| = 0.0e+00`**.
+- **Frictionless vs. frictional rubble-pile sweep (`N = 24, e_n = 0.5, c_adh = 0.05, k_n = 200`):**
+  - `v=0.60, b=0.00`: `E_diss` increased `0.581 → 0.766` (**+31.8%**), `E_spin = 7.39e-03`, `w_max = 3.40`, `dL_tot = 2.5e-17`.
+  - `v=0.60, b=0.45`: `E_diss` increased `0.501 → 0.697` (**+39.1%**), `E_spin = 1.19e-02`, `w_max = 3.53`, `dL_tot = 1.2e-16`.
+  - `v=1.40, b=0.00`: `E_diss` increased `0.853 → 1.100` (**+29.0%**), `E_spin = 6.19e-04`, `w_max = 0.76`, `dL_tot = 4.4e-17`.
+  - `v=1.40, b=0.45`: `E_diss` increased `0.652 → 0.858` (**+31.6%**), `E_spin = 1.38e-02`, `w_max = 3.00`, `dL_tot = 8.9e-17`.

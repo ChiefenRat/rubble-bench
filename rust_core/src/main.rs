@@ -1,17 +1,4 @@
-//! CLI runner for `rubble_bench_core` (v0.4.0 — Phase 3).
-//!
-//! Gravity parity mode:
-//!   rubble_bench_core --fixture kepler_e0|kepler_e05|fig8|plummer16
-//!                     --precision fp64|fp32
-//!                     --steps <N> --dt <DT> --eps <EPS> --seed <S>
-//!                     [--emit-snapshot <path>]
-//!
-//! Rubble-pile collision / Godot replay series mode:
-//!   rubble_bench_core --fixture rubble_pair
-//!                     --steps <N> --dt <DT> --eps <EPS> --seed <S>
-//!                     --k-n <K> --e-n <E> --c-adh <C> --v-imp <V> --impact-b <B>
-//!                     [--emit-snapshot <path>]
-//!                     [--emit-series <dir> --emit-every <K>]
+//! CLI runner for `rubble_bench_core` (v0.6.0 — Phase 5a).
 
 use std::env;
 use std::path::PathBuf;
@@ -37,6 +24,8 @@ struct CliArgs {
     k_n: f64,
     e_n: f64,
     c_adh: f64,
+    mu_s: f64,
+    mu_r: f64,
     v_imp: f64,
     impact_b: f64,
 }
@@ -62,6 +51,8 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
     let mut k_n: f64 = 200.0;
     let mut e_n: f64 = 0.5;
     let mut c_adh: f64 = 0.05;
+    let mut mu_s: f64 = 0.0;
+    let mut mu_r: f64 = 0.0;
     let mut v_imp: f64 = 0.8;
     let mut impact_b: f64 = 0.2;
 
@@ -115,6 +106,14 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
                 let v = next_value(args, &mut i, "--c-adh")?;
                 c_adh = v.parse::<f64>().map_err(|_| format!("Invalid --c-adh '{}'", v))?;
             }
+            "--mu-s" => {
+                let v = next_value(args, &mut i, "--mu-s")?;
+                mu_s = v.parse::<f64>().map_err(|_| format!("Invalid --mu-s '{}'", v))?;
+            }
+            "--mu-r" => {
+                let v = next_value(args, &mut i, "--mu-r")?;
+                mu_r = v.parse::<f64>().map_err(|_| format!("Invalid --mu-r '{}'", v))?;
+            }
             "--v-imp" => {
                 let v = next_value(args, &mut i, "--v-imp")?;
                 v_imp = v.parse::<f64>().map_err(|_| format!("Invalid --v-imp '{}'", v))?;
@@ -150,20 +149,22 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
         k_n,
         e_n,
         c_adh,
+        mu_s,
+        mu_r,
         v_imp,
         impact_b,
     })
 }
 
 fn print_usage() {
-    println!("rubble_bench_core v0.4.0");
+    println!("rubble_bench_core v0.6.0");
     println!("Usage:");
     println!("  rubble_bench_core [--fixture kepler_e0|kepler_e05|fig8|plummer16|rubble_pair]");
     println!("                    [--precision fp64|fp32]");
     println!("                    [--steps <N>] [--dt <DT>] [--eps <EPS>] [--seed <S>]");
-    println!("                    [--emit-snapshot <path>]");
-    println!("                    [--emit-series <dir> --emit-every <K>]");
-    println!("                    [--k-n <K> --e-n <E> --c-adh <C> --v-imp <V> --impact-b <B>]");
+    println!("                    [--emit-snapshot <path>] [--emit-series <dir> --emit-every <K>]");
+    println!("                    [--k-n <K> --e-n <E> --c-adh <C> --mu-s <MU_S> --mu-r <MU_R>]");
+    println!("                    [--v-imp <V> --impact-b <B>]");
 }
 
 fn run() -> Result<(), String> {
@@ -181,6 +182,10 @@ fn run() -> Result<(), String> {
             k_n: cli.k_n,
             e_n: cli.e_n,
             c_adh: cli.c_adh,
+            mu_s: cli.mu_s,
+            mu_r: cli.mu_r,
+            gamma_t: 25.0,
+            gamma_r: 2.0,
             use_gravity: true,
             repulsive_clamp: false,
         };
@@ -188,6 +193,7 @@ fn run() -> Result<(), String> {
             &mut st,
             steps,
             &params,
+            None,
             cli.emit_series.as_deref(),
             cli.emit_every,
         )?;
@@ -196,8 +202,18 @@ fn run() -> Result<(), String> {
             write_json_file(&out_path, &json)?;
         }
         println!(
-            "{{\"fixture\":\"rubble_pair\",\"steps\":{},\"dt\":{:.17e},\"seed\":{},\"v_imp\":{:.6},\"impact_b\":{:.6},\"n_contacts_peak\":{},\"e_diss\":{:.17e}}}",
-            steps, dt, seed, cli.v_imp, cli.impact_b, summary.n_contacts_peak, summary.e_diss
+            "{{\"fixture\":\"rubble_pair\",\"steps\":{},\"dt\":{:.17e},\"seed\":{},\"v_imp\":{:.6},\"impact_b\":{:.6},\"mu_s\":{:.6},\"mu_r\":{:.6},\"n_contacts_peak\":{},\"e_diss\":{:.17e},\"e_spin\":{:.17e},\"max_omega\":{:.17e}}}",
+            steps,
+            dt,
+            seed,
+            cli.v_imp,
+            cli.impact_b,
+            cli.mu_s,
+            cli.mu_r,
+            summary.n_contacts_peak,
+            summary.e_diss,
+            summary.e_spin_final,
+            summary.max_omega
         );
         return Ok(());
     }
