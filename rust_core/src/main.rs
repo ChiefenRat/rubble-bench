@@ -1,6 +1,6 @@
 //! CLI runner for `rubble_bench_core`.
 //!
-//! Supports both legacy summary mode (no `--emit-snapshot`) and Phase 1
+//! Supports both legacy summary mode (no `--emit-snapshot`) and Phase 1/2
 //! snapshot emission mode:
 //!   rubble_bench_core --fixture kepler_e0|kepler_e05|fig8|plummer16
 //!                     --precision fp64|fp32
@@ -118,7 +118,7 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
 }
 
 fn print_usage() {
-    println!("rubble_bench_core v0.2.0");
+    println!("rubble_bench_core v0.3.0");
     println!("Usage:");
     println!("  rubble_bench_core [--fixture kepler_e0|kepler_e05|fig8|plummer16]");
     println!("                    [--precision fp64|fp32]");

@@ -1,15 +1,8 @@
-# rubble-bench Specification (Phase 1 — Schema v1.0)
+# rubble-bench Specification (Phase 2 — Schema v1.0 & Sweep Dataset)
 
 ## 1. Unit System (Hénon / N-body Code Units)
 
-All internal integrators operate in dimensionless N-body code units with:
-
-- Gravitational constant: `G = 1`
-- Reference mass: `M = 1`
-- Reference length: `R = 1`
-- Reference time: `T = sqrt(R^3 / (G * M)) = 1`
-
-### SI / Rubble-Pile Conversion Table
+All internal integrators operate in dimensionless N-body code units with `G = 1`, `M = 1`, `R = 1`, `T = sqrt(R^3 / (G * M)) = 1`.
 
 | Quantity | Code Unit | Example Scale (1 km Asteroid Rubble Pile) | SI Equivalent |
 | --- | --- | --- | --- |
@@ -22,48 +15,29 @@ All internal integrators operate in dimensionless N-body code units with:
 
 ## 2. Immutable Snapshot Schema v1.0
 
-Both Python (`python_ref/snapshot.py`) and Rust (`rust_core/src/snapshot.rs`) read and write identical JSON objects with these 15 required keys:
+15 required JSON keys written identically by Python (`python_ref/snapshot.py`) and Rust (`rust_core/src/snapshot.rs`):
+`schema_version` (`"1.0"`), `seed`, `integrator`, `precision` (`"fp64"`/`"fp32"`), `dt`, `softening_eps`, `step`, `time_code`, `masses`, `radii`, `positions`, `velocities`, `energy` (`kinetic`, `potential`, `total`), `momentum`, `angular_momentum`.
 
-| Key | JSON Type | Description |
-| --- | --- | --- |
-| `schema_version` | string | Fixed version string: `"1.0"` |
-| `seed` | integer (u64) | Deterministic PRNG seed used to generate the fixture |
-| `integrator` | string | Integrator name (e.g., `"velocity_verlet"`, `"rebound_ias15"`) |
-| `precision` | string | Floating-point precision: `"fp64"` or `"fp32"` |
-| `dt` | number | Fixed timestep in code units (or nominal output interval for IAS15) |
-| `softening_eps` | number | Plummer gravitational softening length `eps` in code units |
-| `step` | integer (u64) | Current step index |
-| `time_code` | number | Elapsed simulation time in code units |
-| `masses` | array of numbers | Length `N` particle masses |
-| `radii` | array of numbers | Length `N` particle radii |
-| `positions` | array of `[x, y, z]` | Length `N` position vectors in code units |
-| `velocities` | array of `[vx, vy, vz]` | Length `N` velocity vectors in code units |
-| `energy` | object | `{ "kinetic": ..., "potential": ..., "total": ... }` |
-| `momentum` | `[px, py, pz]` | Total linear momentum vector |
-| `angular_momentum` | `[lx, ly, lz]` | Total angular momentum vector |
+- Rust float formatting: `{:.17e}` (`f64`), `{:.9e}` (`f32`).
+- Content hash: SHA-256 over canonical UTF-8 JSON (`sort_keys=True`, `separators=(",", ":")`, `ensure_ascii=True`).
 
-### Formatting & Hashing Rules
+## 3. Phase 2 Sweep Dataset Schema (`runs/sweeps/<sweep_id>/`)
 
-- **Rust float formatting:** `{:.17e}` for `f64` and `{:.9e}` for `f32` (guaranteed lossless round-trip for IEEE-754 finite values).
-- **Content hash:** SHA-256 over canonical UTF-8 JSON (`sort_keys=True`, `separators=(",", ":")`, `ensure_ascii=True`) with normalized numeric values so identical states yield identical digests.
-- **Immutability:** Snapshot files are treated as write-once artifacts. Never mutate a saved snapshot in place.
+Each sweep directory is immutable and contains four files:
 
-## 3. Standard Fixtures (Deterministic Across Languages)
-
-| Fixture | Bodies (`N`) | Default `dt` | Default `eps` | Default `steps` | Notes |
-| --- | --- | --- | --- | --- | --- |
-| `kepler_e0` | 2 | `0.005` | `0.0` | `1257` | Circular binary (`e = 0`, ~1 orbit, `T = 2*pi`) |
-| `kepler_e05` | 2 | `0.001` | `0.0` | `6283` | Eccentric binary (`e = 0.5`, ~1 orbit, `T = 2*pi`) |
-| `fig8` | 3 | `0.002` | `0.0` | `3163` | Chenciner–Montgomery figure-eight (`T ≈ 6.32591398`) |
-| `plummer16` | 16 | `0.005` | `0.05` | `200` | Seeded via SplitMix64 (bit-identical ICs in Python & Rust) |
+1. **`results.csv`** — Tidy tabular rows with columns:
+   `sweep_id, sweep_type, fixture, engine, precision, seed, dt, steps, time_code, softening_eps, dE_over_E, dL_over_L, dL_is_abs, max_dr_vs_ref, max_dr_vs_ias15, virial_q0, virial_q1, virial_drift, elapsed_ms`
+2. **`manifest.json`** — Provenance metadata: `schema_version`, `rubble_bench_version`, `sweep_id`, `mode`, `timestamp_utc`, `elapsed_seconds`, `git_commit`, `engine`, `rust_binary`, `versions` (`python`, `platform`, `numpy`, `rebound`, `rustc`), `cli_args`, `parameters`, `row_count`, `results_csv_sha256`, `hardware_budget`.
+3. **`report.md`** — Human-readable Markdown summary tables for `dt_sweep` and `eps_sweep`.
+4. **`summary.json`** — Output of `python_ref/analyze.py` containing log-log OLS convergence orders (`order_pos`, `r2_pos`, `order_dE`, `r2_dE`), `fp32_floor` saturation diagnostics, and `gate_passed`.
 
 ## 4. Phase Exit Gates
 
 - **Phase 0 (v0.1.0):** Repo skeleton, Python ref Velocity-Verlet, Rust skeleton, health check passing.
-- **Phase 1 (v0.2.0 — current):** Snapshot Schema v1.0, SHA-256 content hash, Rust CLI `--emit-snapshot`, exact Python ↔ Rust ↔ REBOUND IAS15 parity harness.
-- **Phase 2:** Low-velocity collisional physics (restitution, friction, contact damping).
-- **Phase 3:** GPU compute shader parity against Phase 1/2 CPU snapshots.
-- **Phase 4:** Large-N sweeps inside hardware caps (6 GB RAM / 35 GB NVMe).
+- **Phase 1 (v0.2.0):** Snapshot Schema v1.0, SHA-256 content hash, Rust CLI `--emit-snapshot`, exact Python ↔ Rust ↔ REBOUND IAS15 parity.
+- **Phase 2 (v0.3.0 — current):** Systematic `dt` and `eps` sweeps, immutable CSV/manifest datasets, empirical 2nd-order convergence gate (`1.8 <= p <= 2.2` for `fp64` Velocity-Verlet), explicit `fp32` rounding-floor detection.
+- **Phase 3:** GPU compute shader parity against CPU snapshots.
+- **Phase 4:** Low-velocity collisional physics & large-N sweeps inside hardware caps (6 GB RAM / 35 GB NVMe).
 - **Phase 5:** Read-only Godot 4 viewer consuming immutable snapshots.
 
 ## 5. Hardware Budgets & Guardrails
@@ -71,4 +45,4 @@ Both Python (`python_ref/snapshot.py`) and Rust (`rust_core/src/snapshot.rs`) re
 - RAM hard cap: **6 GB per sweep** (on 16 GB host)
 - NVMe hard cap: **35 GB active data** (on ~80 GB free)
 - GPU: RTX 4060 8 GB VRAM (reserved for Phase 3+)
-- **Phase 1 exclusions:** No collisions, no GPU shaders, no Godot viewer code, no external Rust crates.
+- Zero external crates in `rust_core/Cargo.toml`.
