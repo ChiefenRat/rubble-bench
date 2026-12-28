@@ -1,16 +1,23 @@
-//! CLI runner for `rubble_bench_core`.
+//! CLI runner for `rubble_bench_core` (v0.4.0 — Phase 3).
 //!
-//! Supports both legacy summary mode (no `--emit-snapshot`) and Phase 1/2
-//! snapshot emission mode:
+//! Gravity parity mode:
 //!   rubble_bench_core --fixture kepler_e0|kepler_e05|fig8|plummer16
 //!                     --precision fp64|fp32
 //!                     --steps <N> --dt <DT> --eps <EPS> --seed <S>
-//!                     --emit-snapshot <path>
+//!                     [--emit-snapshot <path>]
+//!
+//! Rubble-pile collision / Godot replay series mode:
+//!   rubble_bench_core --fixture rubble_pair
+//!                     --steps <N> --dt <DT> --eps <EPS> --seed <S>
+//!                     --k-n <K> --e-n <E> --c-adh <C> --v-imp <V> --impact-b <B>
+//!                     [--emit-snapshot <path>]
+//!                     [--emit-series <dir> --emit-every <K>]
 
 use std::env;
 use std::path::PathBuf;
 use std::process;
 
+use rubble_bench_core::contact::{build_rubble_pair, run_ssdem_verlet_f64, ContactParams};
 use rubble_bench_core::snapshot::{to_json_f32, to_json_f64, write_json_file};
 use rubble_bench_core::{
     build_fixture_f64, cast_to_f32, compute_conserved_f32, compute_conserved_f64,
@@ -18,13 +25,20 @@ use rubble_bench_core::{
 };
 
 struct CliArgs {
-    fixture: FixtureKind,
+    fixture_name: String,
     precision: String,
     steps: Option<u64>,
     dt: Option<f64>,
     eps: Option<f64>,
     seed: Option<u64>,
     emit_snapshot: Option<PathBuf>,
+    emit_series: Option<PathBuf>,
+    emit_every: u64,
+    k_n: f64,
+    e_n: f64,
+    c_adh: f64,
+    v_imp: f64,
+    impact_b: f64,
 }
 
 fn next_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
@@ -36,38 +50,36 @@ fn next_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, Stri
 }
 
 fn parse_args(args: &[String]) -> Result<CliArgs, String> {
-    let mut fixture = FixtureKind::KeplerE0;
+    let mut fixture_name = String::from("kepler_e0");
     let mut precision = String::from("fp64");
     let mut steps: Option<u64> = None;
     let mut dt: Option<f64> = None;
     let mut eps: Option<f64> = None;
     let mut seed: Option<u64> = None;
     let mut emit_snapshot: Option<PathBuf> = None;
+    let mut emit_series: Option<PathBuf> = None;
+    let mut emit_every: u64 = 10;
+    let mut k_n: f64 = 200.0;
+    let mut e_n: f64 = 0.5;
+    let mut c_adh: f64 = 0.05;
+    let mut v_imp: f64 = 0.8;
+    let mut impact_b: f64 = 0.2;
 
     let mut i = 1usize;
     while i < args.len() {
         let arg = &args[i];
         match arg.as_str() {
-            "--fixture" => {
-                let v = next_value(args, &mut i, "--fixture")?;
-                fixture = FixtureKind::from_str(&v)?;
-            }
+            "--fixture" => fixture_name = next_value(args, &mut i, "--fixture")?,
             "--precision" => {
                 let v = next_value(args, &mut i, "--precision")?;
                 if v != "fp64" && v != "fp32" {
-                    return Err(format!(
-                        "Invalid precision '{}'. Expected fp64 or fp32",
-                        v
-                    ));
+                    return Err(format!("Invalid precision '{}'. Expected fp64 or fp32", v));
                 }
                 precision = v;
             }
             "--steps" => {
                 let v = next_value(args, &mut i, "--steps")?;
-                steps = Some(
-                    v.parse::<u64>()
-                        .map_err(|_| format!("Invalid --steps '{}'", v))?,
-                );
+                steps = Some(v.parse::<u64>().map_err(|_| format!("Invalid --steps '{}'", v))?);
             }
             "--dt" => {
                 let v = next_value(args, &mut i, "--dt")?;
@@ -75,29 +87,48 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
             }
             "--eps" => {
                 let v = next_value(args, &mut i, "--eps")?;
-                eps = Some(
-                    v.parse::<f64>()
-                        .map_err(|_| format!("Invalid --eps '{}'", v))?,
-                );
+                eps = Some(v.parse::<f64>().map_err(|_| format!("Invalid --eps '{}'", v))?);
             }
             "--seed" => {
                 let v = next_value(args, &mut i, "--seed")?;
-                seed = Some(
-                    v.parse::<u64>()
-                        .map_err(|_| format!("Invalid --seed '{}'", v))?,
-                );
+                seed = Some(v.parse::<u64>().map_err(|_| format!("Invalid --seed '{}'", v))?);
             }
             "--emit-snapshot" => {
-                let v = next_value(args, &mut i, "--emit-snapshot")?;
-                emit_snapshot = Some(PathBuf::from(v));
+                emit_snapshot = Some(PathBuf::from(next_value(args, &mut i, "--emit-snapshot")?));
+            }
+            "--emit-series" => {
+                emit_series = Some(PathBuf::from(next_value(args, &mut i, "--emit-series")?));
+            }
+            "--emit-every" => {
+                let v = next_value(args, &mut i, "--emit-every")?;
+                emit_every = v.parse::<u64>().map_err(|_| format!("Invalid --emit-every '{}'", v))?;
+            }
+            "--k-n" => {
+                let v = next_value(args, &mut i, "--k-n")?;
+                k_n = v.parse::<f64>().map_err(|_| format!("Invalid --k-n '{}'", v))?;
+            }
+            "--e-n" => {
+                let v = next_value(args, &mut i, "--e-n")?;
+                e_n = v.parse::<f64>().map_err(|_| format!("Invalid --e-n '{}'", v))?;
+            }
+            "--c-adh" => {
+                let v = next_value(args, &mut i, "--c-adh")?;
+                c_adh = v.parse::<f64>().map_err(|_| format!("Invalid --c-adh '{}'", v))?;
+            }
+            "--v-imp" => {
+                let v = next_value(args, &mut i, "--v-imp")?;
+                v_imp = v.parse::<f64>().map_err(|_| format!("Invalid --v-imp '{}'", v))?;
+            }
+            "--impact-b" => {
+                let v = next_value(args, &mut i, "--impact-b")?;
+                impact_b = v.parse::<f64>().map_err(|_| format!("Invalid --impact-b '{}'", v))?;
             }
             "-h" | "--help" => {
                 print_usage();
                 process::exit(0);
             }
-            // Support legacy positional fixture name (`rubble_bench_core fig8`).
             other if !other.starts_with('-') && i == 1 => {
-                fixture = FixtureKind::from_str(other)?;
+                fixture_name = other.to_string();
             }
             other => {
                 return Err(format!("Unknown argument: {}", other));
@@ -107,35 +138,78 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
     }
 
     Ok(CliArgs {
-        fixture,
+        fixture_name,
         precision,
         steps,
         dt,
         eps,
         seed,
         emit_snapshot,
+        emit_series,
+        emit_every,
+        k_n,
+        e_n,
+        c_adh,
+        v_imp,
+        impact_b,
     })
 }
 
 fn print_usage() {
-    println!("rubble_bench_core v0.3.0");
+    println!("rubble_bench_core v0.4.0");
     println!("Usage:");
-    println!("  rubble_bench_core [--fixture kepler_e0|kepler_e05|fig8|plummer16]");
+    println!("  rubble_bench_core [--fixture kepler_e0|kepler_e05|fig8|plummer16|rubble_pair]");
     println!("                    [--precision fp64|fp32]");
     println!("                    [--steps <N>] [--dt <DT>] [--eps <EPS>] [--seed <S>]");
     println!("                    [--emit-snapshot <path>]");
+    println!("                    [--emit-series <dir> --emit-every <K>]");
+    println!("                    [--k-n <K> --e-n <E> --c-adh <C> --v-imp <V> --impact-b <B>]");
 }
 
 fn run() -> Result<(), String> {
     let raw_args: Vec<String> = env::args().collect();
     let cli = parse_args(&raw_args)?;
-    let (def_steps, def_dt, def_eps, def_seed) = cli.fixture.default_params();
+
+    if cli.fixture_name == "rubble_pair" {
+        let steps = cli.steps.unwrap_or(600);
+        let dt = cli.dt.unwrap_or(0.0025);
+        let eps = cli.eps.unwrap_or(0.04);
+        let seed = cli.seed.unwrap_or(1337);
+
+        let mut st = build_rubble_pair(seed, cli.v_imp, cli.impact_b, 12, 0.12, dt, eps);
+        let params = ContactParams {
+            k_n: cli.k_n,
+            e_n: cli.e_n,
+            c_adh: cli.c_adh,
+            use_gravity: true,
+            repulsive_clamp: false,
+        };
+        let summary = run_ssdem_verlet_f64(
+            &mut st,
+            steps,
+            &params,
+            cli.emit_series.as_deref(),
+            cli.emit_every,
+        )?;
+        if let Some(out_path) = cli.emit_snapshot {
+            let json = to_json_f64(&st)?;
+            write_json_file(&out_path, &json)?;
+        }
+        println!(
+            "{{\"fixture\":\"rubble_pair\",\"steps\":{},\"dt\":{:.17e},\"seed\":{},\"v_imp\":{:.6},\"impact_b\":{:.6},\"n_contacts_peak\":{},\"e_diss\":{:.17e}}}",
+            steps, dt, seed, cli.v_imp, cli.impact_b, summary.n_contacts_peak, summary.e_diss
+        );
+        return Ok(());
+    }
+
+    let fixture = FixtureKind::from_str(&cli.fixture_name)?;
+    let (def_steps, def_dt, def_eps, def_seed) = fixture.default_params();
     let steps = cli.steps.unwrap_or(def_steps);
     let dt = cli.dt.unwrap_or(def_dt);
     let eps = cli.eps.unwrap_or(def_eps);
     let seed = cli.seed.unwrap_or(def_seed);
 
-    let st0 = build_fixture_f64(cli.fixture, seed, dt, eps);
+    let st0 = build_fixture_f64(fixture, seed, dt, eps);
 
     if cli.precision == "fp64" {
         let mut st = st0;
@@ -150,7 +224,7 @@ fn run() -> Result<(), String> {
         let de = (e1.total - e0.total).abs() / e0.total.abs().max(1e-30);
         println!(
             "{{\"fixture\":\"{}\",\"precision\":\"fp64\",\"steps\":{},\"dt\":{:.17e},\"eps\":{:.17e},\"seed\":{},\"time_code\":{:.17e},\"dE_over_E\":{:.17e},\"L\":[{:.17e},{:.17e},{:.17e}]}}",
-            cli.fixture.as_str(),
+            fixture.as_str(),
             steps,
             dt,
             eps,
@@ -174,7 +248,7 @@ fn run() -> Result<(), String> {
         let de = (e1.total - e0.total).abs() / e0.total.abs().max(1e-30);
         println!(
             "{{\"fixture\":\"{}\",\"precision\":\"fp32\",\"steps\":{},\"dt\":{:.9e},\"eps\":{:.9e},\"seed\":{},\"time_code\":{:.17e},\"dE_over_E\":{:.17e},\"L\":[{:.17e},{:.17e},{:.17e}]}}",
-            cli.fixture.as_str(),
+            fixture.as_str(),
             steps,
             st.dt,
             st.softening_eps,

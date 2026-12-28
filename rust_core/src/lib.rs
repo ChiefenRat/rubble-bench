@@ -1,6 +1,7 @@
 //! Zero-dependency direct N-body Velocity-Verlet kernels (fp64 and fp32)
 //! and deterministic fixtures matched bit-for-bit with `python_ref/`.
 
+pub mod contact;
 pub mod snapshot;
 
 /// Exact 64-bit SplitMix64 PRNG matching `python_ref/fixtures.py`.

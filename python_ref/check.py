@@ -1,4 +1,4 @@
-"""One-command plain-English health check for rubble-bench (Phase 1 / v0.2.0).
+"""One-command plain-English health check for rubble-bench (Phase 3 / v0.4.0).
 
 Usage:
     python -m python_ref.check
@@ -18,6 +18,12 @@ from typing import Any, Callable, Dict, List, Tuple
 
 import numpy as np
 
+from .contact import (
+    ContactParams,
+    build_two_sphere_collision,
+    run_ssdem_verlet,
+    total_mechanical_energy,
+)
 from .fixtures import figure_eight_three_body, kepler_two_body, plummer_16
 from .integrators import State, compute_conserved, run_velocity_verlet
 from .rebound_ref import HAS_REBOUND, REBOUND_VERSION, run_rebound_ias15
@@ -50,7 +56,7 @@ def _dump_fail(test_name: str, state: State | None, metrics: Dict[str, Any], run
 
 
 def _print_row(status: str, name: str, detail: str) -> None:
-    print(f"[{status:4s}] {name:<32s} | {detail}")
+    print(f"[{status:4s}] {name:<34s} | {detail}")
 
 
 def _check_nan_inf() -> Tuple[str, str, State | None, Dict[str, Any]]:
@@ -114,7 +120,6 @@ def _check_kepler(ecc: float, prec: str, steps: int, dt: float, tol_e: float, to
 
 
 def _check_fig8() -> Tuple[str, str, State, Dict[str, Any]]:
-    # One period T ~= 6.32591398; 3163 * 0.002 = 6.326
     dt = 0.002
     steps = 3163
     st0 = figure_eight_three_body(precision="fp64", dt=dt, eps=0.0)
@@ -144,6 +149,70 @@ def _check_plummer_conservation() -> Tuple[str, str, State, Dict[str, Any]]:
     return ("PASS" if ok else "FAIL"), f"dE/E={de:.2e} (<{tol_e:.0e}), |dP|={dp:.2e}, |dL|={dl:.2e}", st1, metrics
 
 
+def _check_contact_elastic_e1() -> Tuple[str, str, State, Dict[str, Any]]:
+    st0 = build_two_sphere_collision(v_impact=1.0, radius=0.25, separation_gap=0.05, mass=0.5)
+    _, p0, _ = compute_conserved(st0)
+    e0 = total_mechanical_energy(st0, e_spring=0.0, use_gravity=False)
+    params = ContactParams(k_n=500.0, e_n=1.0, c_adh=0.0, use_gravity=False)
+    res = run_ssdem_verlet(st0, steps=1600, dt_step=0.0002, softening_eps=0.0, params=params)
+    _, p1, _ = compute_conserved(res.state)
+    e1 = total_mechanical_energy(res.state, e_spring=res.e_spring_final, use_gravity=False)
+    dp = _vec_norm_diff(p1, p0)
+    de = _rel_err(e1, e0)
+    v_after = float(res.state.velocities[1, 0] - res.state.velocities[0, 0])
+    e_meas = abs(v_after / 1.0)
+    ok = dp < 1e-13 and de < 1e-4 and abs(e_meas - 1.0) < 1e-3
+    metrics = {"dP": dp, "dE_over_E": de, "e_meas": e_meas}
+    return ("PASS" if ok else "FAIL"), f"e_meas={e_meas:.4f}, dE/E={de:.2e} (<1e-04), |dP|={dp:.2e}", res.state, metrics
+
+
+def _check_contact_inelastic_e05() -> Tuple[str, str, State, Dict[str, Any]]:
+    target_e = 0.5
+    st0 = build_two_sphere_collision(v_impact=1.0, radius=0.25, separation_gap=0.05, mass=0.5)
+    _, p0, _ = compute_conserved(st0)
+    e0 = total_mechanical_energy(st0, e_spring=0.0, use_gravity=False)
+    params = ContactParams(k_n=500.0, e_n=target_e, c_adh=0.0, use_gravity=False)
+    res = run_ssdem_verlet(st0, steps=2000, dt_step=0.0002, softening_eps=0.0, params=params)
+    _, p1, _ = compute_conserved(res.state)
+    e1_mech = total_mechanical_energy(res.state, e_spring=res.e_spring_final, use_gravity=False)
+    e_bal = _rel_err(e1_mech + res.e_diss, e0)
+    dp = _vec_norm_diff(p1, p0)
+    v_after = float(res.state.velocities[1, 0] - res.state.velocities[0, 0])
+    e_meas = abs(v_after / 1.0)
+    ok = dp < 1e-13 and abs(e_meas - target_e) < 0.03 and e_bal < 0.02
+    metrics = {"dP": dp, "e_meas": e_meas, "target_e": target_e, "e_diss": res.e_diss, "e_balance_rel": e_bal}
+    return (
+        "PASS" if ok else "FAIL",
+        f"e_meas={e_meas:.3f} (target {target_e:.2f}), E_bal={e_bal:.2e}, |dP|={dp:.2e}",
+        res.state,
+        metrics,
+    )
+
+
+def _check_contact_cohesion_capture_vs_escape() -> Tuple[str, str, State, Dict[str, Any]]:
+    params = ContactParams(k_n=500.0, e_n=0.5, c_adh=2.0, use_gravity=False)
+    # Low-velocity impact sticks / stays bound in contact
+    st_low = build_two_sphere_collision(v_impact=0.25, radius=0.25, separation_gap=0.02, mass=0.5)
+    res_low = run_ssdem_verlet(st_low, steps=1000, dt_step=0.0005, softening_eps=0.0, params=params)
+    d_low = float(np.linalg.norm(res_low.state.positions[1] - res_low.state.positions[0]))
+    captured = d_low <= (res_low.state.radii[0] + res_low.state.radii[1]) + 1e-3
+
+    # High-velocity impact separates cleanly
+    st_hi = build_two_sphere_collision(v_impact=2.0, radius=0.25, separation_gap=0.02, mass=0.5)
+    res_hi = run_ssdem_verlet(st_hi, steps=1000, dt_step=0.0005, softening_eps=0.0, params=params)
+    d_hi = float(np.linalg.norm(res_hi.state.positions[1] - res_hi.state.positions[0]))
+    escaped = d_hi > (res_hi.state.radii[0] + res_hi.state.radii[1]) + 0.05
+
+    ok = captured and escaped
+    metrics = {"d_low": d_low, "captured": captured, "d_hi": d_hi, "escaped": escaped}
+    return (
+        "PASS" if ok else "FAIL",
+        f"low_v d={d_low:.3f} (captured={captured}), high_v d={d_hi:.3f} (escaped={escaped})",
+        res_low.state,
+        metrics,
+    )
+
+
 def _check_rebound_diff() -> Tuple[str, str, State | None, Dict[str, Any]]:
     if not HAS_REBOUND:
         return "SKIP", "rebound not installed here (run in math_lab\\.venv for IAS15 cross-check)", None, {}
@@ -160,7 +229,7 @@ def _check_rebound_diff() -> Tuple[str, str, State | None, Dict[str, Any]]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="rubble-bench Phase 1 health check")
+    parser = argparse.ArgumentParser(description="rubble-bench Phase 3 health check")
     parser.add_argument("--debug-step", type=int, default=None, help="Print a single step snapshot as JSON and exit")
     parser.add_argument("--no-dump-on-fail", action="store_true", help="Disable writing runs/fail_<test>.json on failure")
     args = parser.parse_args()
@@ -184,12 +253,15 @@ def main() -> int:
         ("kepler_eccentric_e05_fp32", lambda: _check_kepler(0.5, "fp32", 6283, 0.001, 1e-2, 1e-2)),
         ("figure_eight_period_fp64", _check_fig8),
         ("plummer_16_conservation", _check_plummer_conservation),
+        ("contact_elastic_e1", _check_contact_elastic_e1),
+        ("contact_inelastic_e05", _check_contact_inelastic_e05),
+        ("contact_cohesion_capture_vs_escape", _check_contact_cohesion_capture_vs_escape),
         ("rebound_ias15_diff", _check_rebound_diff),
     ]
 
     t0 = time.perf_counter()
-    print("rubble-bench v0.3.0 - Phase 2 Health Check")
-    print("=" * 84)
+    print("rubble-bench v0.4.0 - Phase 3 Health Check")
+    print("=" * 94)
     n_pass = n_fail = n_skip = 0
     for name, fn in checks:
         status, detail, state, metrics = fn()
@@ -205,12 +277,12 @@ def main() -> int:
                 print(f"       -> saved freeze-frame dump to {dump_path}")
 
     elapsed = time.perf_counter() - t0
-    print("=" * 84)
+    print("=" * 94)
     print(f"Summary: {n_pass} PASS, {n_fail} FAIL, {n_skip} SKIP  ({elapsed:.2f}s)")
     if n_fail == 0:
-        print("Phase 2 Python reference health check PASSED.")
+        print("Phase 3 Python reference health check PASSED.")
         return 0
-    print("Phase 2 Python reference health check FAILED.")
+    print("Phase 3 Python reference health check FAILED.")
     return 1
 
 
