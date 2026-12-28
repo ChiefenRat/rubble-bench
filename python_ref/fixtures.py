@@ -1,26 +1,23 @@
-"""Deterministic analytic and smoke-test fixtures for rubble-bench Phase 0.
+"""Deterministic N-body test fixtures matched bit-for-bit with rust_core/src/lib.rs.
 
-Fixtures included:
-    - kepler_two_body: exact circular (e=0) or eccentric (e=0.5) two-body orbit.
-    - figure_eight_three_body: Chenciner-Montgomery (2000) periodic 3-body orbit.
-    - plummer_16: deterministic seeded N=16 Plummer-like bound cluster in virial
-      equilibrium (Q = KE / |PE| = 0.5). Uses a self-contained SplitMix64 PRNG so
-      Python and Rust produce identical initial conditions from the same seed.
+Uses SplitMix64 for cross-language deterministic random numbers so `plummer16`
+produces identical initial conditions in both Python and Rust for any given seed.
 """
 
 from __future__ import annotations
 
 import math
+from typing import Dict
 
 import numpy as np
 
-from .integrators import SimulationState, compute_diagnostics
+from .integrators import State, cast_state
 
-MASK64 = (1 << 64) - 1
+MASK64 = 0xFFFFFFFFFFFFFFFF
 
 
 class SplitMix64:
-    """Tiny cross-language PRNG matching rust_core/src/lib.rs bit-for-bit."""
+    """Exact 64-bit SplitMix64 PRNG matching rust_core::SplitMix64."""
 
     def __init__(self, seed: int) -> None:
         self.state = seed & MASK64
@@ -33,81 +30,92 @@ class SplitMix64:
         return (z ^ (z >> 31)) & MASK64
 
     def next_f64(self) -> float:
-        """Uniform float in [0, 1)."""
-        return (self.next_u64() >> 11) * (1.0 / (1 << 53))
+        """Uniform float64 in [0, 1) using exact 53-bit significand."""
+        return (self.next_u64() >> 11) * (1.0 / float(1 << 53))
+
+    def next_signed(self) -> float:
+        """Uniform float64 in [-1, 1)."""
+        return 2.0 * self.next_f64() - 1.0
+
+
+DEFAULT_FIXTURE_CONFIGS: Dict[str, Dict[str, float | int]] = {
+    "kepler_e0": {"steps": 1257, "dt": 0.005, "eps": 0.0, "seed": 0},
+    "kepler_e05": {"steps": 6283, "dt": 0.001, "eps": 0.0, "seed": 0},
+    "fig8": {"steps": 3163, "dt": 0.002, "eps": 0.0, "seed": 0},
+    "plummer16": {"steps": 200, "dt": 0.005, "eps": 0.05, "seed": 1337},
+}
 
 
 def kepler_two_body(
     eccentricity: float = 0.0,
-    semi_major_axis: float = 1.0,
-    m1: float = 0.5,
-    m2: float = 0.5,
-) -> tuple[SimulationState, dict[str, float]]:
-    """Create a two-body Kepler orbit starting at periapsis in the COM frame.
-
-    Returns ``(state, analytic_expectations)`` with exact period, energy, and
-    semi-major axis (G = 1, softening_eps = 0).
-    """
-    if not (0.0 <= eccentricity < 1.0):
-        raise ValueError("eccentricity must be in [0, 1) for a bound orbit")
-
-    total_mass = m1 + m2
-    r_rel_mag = semi_major_axis * (1.0 - eccentricity)
-    v_rel_mag = math.sqrt(total_mass * (1.0 + eccentricity) / (semi_major_axis * (1.0 - eccentricity)))
-
-    r_rel = np.array([r_rel_mag, 0.0, 0.0], dtype=np.float64)
-    v_rel = np.array([0.0, v_rel_mag, 0.0], dtype=np.float64)
+    precision: str = "fp64",
+    seed: int = 0,
+    dt: float | None = None,
+    eps: float = 0.0,
+) -> State:
+    """Equal-mass binary (M_tot = 1, a = 1, T = 2*pi) started at pericenter."""
+    m1 = 0.5
+    m2 = 0.5
+    a = 1.0
+    e = float(eccentricity)
+    r_peri = a * (1.0 - e)
+    # Relative vis-viva speed at pericenter: v^2 = G*M_tot*(2/r - 1/a)
+    v_peri = math.sqrt((m1 + m2) * (2.0 / r_peri - 1.0 / a))
 
     positions = np.array(
-        [-(m2 / total_mass) * r_rel, (m1 / total_mass) * r_rel],
+        [
+            [-0.5 * r_peri, 0.0, 0.0],
+            [0.5 * r_peri, 0.0, 0.0],
+        ],
         dtype=np.float64,
     )
     velocities = np.array(
-        [-(m2 / total_mass) * v_rel, (m1 / total_mass) * v_rel],
+        [
+            [0.0, -0.5 * v_peri, 0.0],
+            [0.0, 0.5 * v_peri, 0.0],
+        ],
         dtype=np.float64,
     )
     masses = np.array([m1, m2], dtype=np.float64)
     radii = np.array([0.05, 0.05], dtype=np.float64)
+    default_dt = 0.005 if e == 0.0 else 0.001
 
-    period = 2.0 * math.pi * math.sqrt((semi_major_axis ** 3) / total_mass)
-    energy = -(m1 * m2) / (2.0 * semi_major_axis)
-
-    state = SimulationState(
-        positions=positions,
-        velocities=velocities,
+    st = State(
         masses=masses,
         radii=radii,
+        positions=positions,
+        velocities=velocities,
         step=0,
         time_code=0.0,
-        seed=0,
         precision="fp64",
-        softening_eps=0.0,
+        seed=int(seed),
+        softening_eps=float(eps),
+        dt=float(default_dt if dt is None else dt),
+        integrator="velocity_verlet",
     )
-    expected = {
-        "eccentricity": float(eccentricity),
-        "semi_major_axis": float(semi_major_axis),
-        "period": float(period),
-        "energy": float(energy),
-    }
-    return state, expected
+    return cast_state(st, precision)
 
 
-def figure_eight_three_body() -> tuple[SimulationState, dict[str, float]]:
-    """Chenciner-Montgomery (2000) equal-mass periodic figure-eight 3-body orbit.
+def figure_eight_three_body(
+    precision: str = "fp64",
+    seed: int = 0,
+    dt: float = 0.002,
+    eps: float = 0.0,
+) -> State:
+    """Chenciner-Montgomery 3-body figure-eight orbit (period T ~= 6.32591398)."""
+    x1 = 0.97000436
+    y1 = -0.24308753
+    vx3 = -0.93240737
+    vy3 = -0.86473146
 
-    Uses standard G = 1, m1 = m2 = m3 = 1 initial conditions with period
-    T = 6.32591398.
-    """
     positions = np.array(
         [
-            [0.97000436, -0.24308753, 0.0],
-            [-0.97000436, 0.24308753, 0.0],
+            [x1, y1, 0.0],
+            [-x1, -y1, 0.0],
             [0.0, 0.0, 0.0],
         ],
         dtype=np.float64,
     )
-    vx3 = -0.93240737
-    vy3 = -0.86473146
     velocities = np.array(
         [
             [-0.5 * vx3, -0.5 * vy3, 0.0],
@@ -117,99 +125,97 @@ def figure_eight_three_body() -> tuple[SimulationState, dict[str, float]]:
         dtype=np.float64,
     )
     masses = np.array([1.0, 1.0, 1.0], dtype=np.float64)
-    radii = np.array([0.05, 0.05, 0.05], dtype=np.float64)
+    radii = np.array([0.03, 0.03, 0.03], dtype=np.float64)
 
-    state = SimulationState(
-        positions=positions,
-        velocities=velocities,
+    st = State(
         masses=masses,
         radii=radii,
+        positions=positions,
+        velocities=velocities,
         step=0,
         time_code=0.0,
-        seed=0,
         precision="fp64",
-        softening_eps=0.0,
+        seed=int(seed),
+        softening_eps=float(eps),
+        dt=float(dt),
+        integrator="velocity_verlet",
     )
-    expected = {
-        "period": 6.32591398,
-    }
-    return state, expected
+    return cast_state(st, precision)
 
 
 def plummer_16(
-    seed: int = 42,
-    softening_eps: float = 0.05,
-) -> tuple[SimulationState, dict[str, float]]:
-    """Generate a deterministic N = 16 Plummer-like bound cluster (M = 1, Q = 0.5).
-
-    The cluster is shifted into the center-of-mass frame and velocities are
-    rescaled to exact virial equilibrium (KE / |PE| = 0.5).
-    """
+    seed: int = 1337,
+    precision: str = "fp64",
+    dt: float = 0.005,
+    eps: float = 0.05,
+) -> State:
+    """Deterministic N=16 bound cluster using SplitMix64 (exact match to Rust)."""
     n = 16
     rng = SplitMix64(seed)
     masses = np.full(n, 1.0 / n, dtype=np.float64)
-    radii = np.full(n, 0.03, dtype=np.float64)
-
+    radii = np.full(n, 0.02, dtype=np.float64)
     positions = np.zeros((n, 3), dtype=np.float64)
     velocities = np.zeros((n, 3), dtype=np.float64)
 
-    # Aarseth Plummer scale factor for unit virial radius
-    scale_a = 3.0 * math.pi / 16.0
-
+    # Simple, exact, cross-language deterministic sphere sampling (no rejection loops)
     for i in range(n):
-        # Sample radius from Plummer profile, rejecting extreme outliers
-        while True:
-            u = max(rng.next_f64(), 1e-6)
-            r = scale_a / math.sqrt(u ** (-2.0 / 3.0) - 1.0)
-            if r <= 5.0:
-                break
-        cos_theta = 2.0 * rng.next_f64() - 1.0
-        sin_theta = math.sqrt(max(0.0, 1.0 - cos_theta * cos_theta))
+        u_r = rng.next_f64()
+        r = 0.25 + 0.75 * u_r
+        z = rng.next_signed()
         phi = 2.0 * math.pi * rng.next_f64()
+        xy = math.sqrt(max(0.0, 1.0 - z * z))
+        positions[i, 0] = r * xy * math.cos(phi)
+        positions[i, 1] = r * xy * math.sin(phi)
+        positions[i, 2] = r * z
 
-        positions[i, 0] = r * sin_theta * math.cos(phi)
-        positions[i, 1] = r * sin_theta * math.sin(phi)
-        positions[i, 2] = r * cos_theta
+        # Moderate sub-virial velocities for a bound cluster
+        velocities[i, 0] = 0.35 * rng.next_signed()
+        velocities[i, 1] = 0.35 * rng.next_signed()
+        velocities[i, 2] = 0.35 * rng.next_signed()
 
-        # Simple bounded isotropic velocity draw (rescaled to exact Q = 0.5 below)
-        v_cos = 2.0 * rng.next_f64() - 1.0
-        v_sin = math.sqrt(max(0.0, 1.0 - v_cos * v_cos))
-        v_phi = 2.0 * math.pi * rng.next_f64()
-        v_mag = 0.3 + 0.7 * rng.next_f64()
-        velocities[i, 0] = v_mag * v_sin * math.cos(v_phi)
-        velocities[i, 1] = v_mag * v_sin * math.sin(v_phi)
-        velocities[i, 2] = v_mag * v_cos
-
-    # Shift to center-of-mass frame
-    com_pos = np.sum(masses[:, None] * positions, axis=0)
-    com_vel = np.sum(masses[:, None] * velocities, axis=0)
+    # Remove center-of-mass drift so P = 0
+    com_pos = np.mean(positions, axis=0)
+    com_vel = np.mean(velocities, axis=0)
     positions -= com_pos
     velocities -= com_vel
 
-    # Rescale velocities to exact virial ratio Q = KE / |PE| = 0.5
-    diag = compute_diagnostics(positions, velocities, masses, softening_eps)
-    ke = diag["energy"]["ke"]
-    pe = diag["energy"]["pe"]
-    target_ke = 0.5 * abs(pe)
-    if ke > 0.0:
-        velocities *= math.sqrt(target_ke / ke)
-
-    final_diag = compute_diagnostics(positions, velocities, masses, softening_eps)
-    state = SimulationState(
-        positions=positions,
-        velocities=velocities,
+    st = State(
         masses=masses,
         radii=radii,
+        positions=positions,
+        velocities=velocities,
         step=0,
         time_code=0.0,
-        seed=seed,
         precision="fp64",
-        softening_eps=softening_eps,
+        seed=int(seed),
+        softening_eps=float(eps),
+        dt=float(dt),
+        integrator="velocity_verlet",
     )
-    expected = {
-        "n_particles": float(n),
-        "total_mass": float(np.sum(masses)),
-        "initial_energy": float(final_diag["energy"]["total"]),
-        "initial_virial_q": float(final_diag["energy"]["ke"] / abs(final_diag["energy"]["pe"])),
-    }
-    return state, expected
+    return cast_state(st, precision)
+
+
+def build_fixture(
+    name: str,
+    precision: str = "fp64",
+    seed: int | None = None,
+    dt: float | None = None,
+    eps: float | None = None,
+) -> State:
+    """Factory matching the CLI `--fixture` names."""
+    if name not in DEFAULT_FIXTURE_CONFIGS:
+        raise ValueError(
+            f"Unknown fixture {name!r}. Expected one of: {list(DEFAULT_FIXTURE_CONFIGS.keys())}"
+        )
+    cfg = DEFAULT_FIXTURE_CONFIGS[name]
+    use_seed = int(cfg["seed"] if seed is None else seed)
+    use_dt = float(cfg["dt"] if dt is None else dt)
+    use_eps = float(cfg["eps"] if eps is None else eps)
+
+    if name == "kepler_e0":
+        return kepler_two_body(eccentricity=0.0, precision=precision, seed=use_seed, dt=use_dt, eps=use_eps)
+    if name == "kepler_e05":
+        return kepler_two_body(eccentricity=0.5, precision=precision, seed=use_seed, dt=use_dt, eps=use_eps)
+    if name == "fig8":
+        return figure_eight_three_body(precision=precision, seed=use_seed, dt=use_dt, eps=use_eps)
+    return plummer_16(seed=use_seed, precision=precision, dt=use_dt, eps=use_eps)

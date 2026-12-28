@@ -1,3 +1,3 @@
-"""rubble-bench Phase 0 Python reference and test driver."""
+"""rubble-bench Phase 1 Python reference package (v0.2.0)."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

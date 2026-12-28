@@ -1,104 +1,104 @@
-"""Plummer-softened Velocity-Verlet (kick-drift-kick) N-body integrators.
+"""Velocity-Verlet (kick-drift-kick) direct N-body integrators in fp64 and fp32.
 
-Units:
-    Dimensionless N-body / Henon code units with G = 1.
-
-Both fp64 and fp32 integrators share the exact same algorithm and snapshot
-schema so precision drift and Python-vs-Rust parity can be compared directly.
+Unit system: Hénon dimensionless code units (G = 1).
+Matches rust_core/src/lib.rs operation-for-operation for cross-language parity.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Dict, Tuple
 
 import numpy as np
 
-SCHEMA_VERSION = "0.1.0"
-Precision = Literal["fp64", "fp32"]
-
 
 @dataclass
-class SimulationState:
-    """Mutable state of an N-body system in code units (G = 1)."""
+class State:
+    """Mutable simulation state passed between integration steps."""
 
-    positions: np.ndarray   # shape (N, 3)
-    velocities: np.ndarray  # shape (N, 3)
     masses: np.ndarray      # shape (N,)
     radii: np.ndarray       # shape (N,)
+    positions: np.ndarray   # shape (N, 3)
+    velocities: np.ndarray  # shape (N, 3)
     step: int = 0
     time_code: float = 0.0
+    precision: str = "fp64"
     seed: int = 0
-    precision: Precision = "fp64"
     softening_eps: float = 0.0
-    dt: float = 0.0
-    integrator: str = "velocity_verlet_kdk"
+    dt: float = 0.005
+    integrator: str = "velocity_verlet"
 
-    def copy(self) -> "SimulationState":
-        return SimulationState(
-            positions=self.positions.copy(),
-            velocities=self.velocities.copy(),
+    def clone(self) -> "State":
+        return State(
             masses=self.masses.copy(),
             radii=self.radii.copy(),
+            positions=self.positions.copy(),
+            velocities=self.velocities.copy(),
             step=self.step,
             time_code=self.time_code,
-            seed=self.seed,
             precision=self.precision,
+            seed=self.seed,
             softening_eps=self.softening_eps,
             dt=self.dt,
             integrator=self.integrator,
         )
 
-    def cast_precision(self, precision: Precision) -> "SimulationState":
-        """Return a copy cast to fp64 or fp32."""
-        dtype = np.float64 if precision == "fp64" else np.float32
-        return SimulationState(
-            positions=np.asarray(self.positions, dtype=dtype).copy(),
-            velocities=np.asarray(self.velocities, dtype=dtype).copy(),
-            masses=np.asarray(self.masses, dtype=dtype).copy(),
-            radii=np.asarray(self.radii, dtype=dtype).copy(),
-            step=self.step,
-            time_code=float(self.time_code),
-            seed=self.seed,
-            precision=precision,
-            softening_eps=float(self.softening_eps),
-            dt=float(self.dt),
-            integrator=self.integrator,
-        )
+
+def dtype_for_precision(precision: str):
+    if precision == "fp64":
+        return np.float64
+    if precision == "fp32":
+        return np.float32
+    raise ValueError(f"Unsupported precision: {precision!r} (expected 'fp64' or 'fp32')")
+
+
+def cast_state(state: State, precision: str) -> State:
+    """Return a copy of state cast to the requested floating-point precision."""
+    dt = dtype_for_precision(precision)
+    return State(
+        masses=state.masses.astype(dt, copy=True),
+        radii=state.radii.astype(dt, copy=True),
+        positions=state.positions.astype(dt, copy=True),
+        velocities=state.velocities.astype(dt, copy=True),
+        step=int(state.step),
+        time_code=float(state.time_code),
+        precision=precision,
+        seed=int(state.seed),
+        softening_eps=float(dt(state.softening_eps)),
+        dt=float(dt(state.dt)),
+        integrator=state.integrator,
+    )
 
 
 def compute_accelerations(
     positions: np.ndarray,
     masses: np.ndarray,
-    softening_eps: float = 0.0,
+    softening_eps: float,
+    precision: str,
 ) -> np.ndarray:
-    """Compute direct O(N^2) Plummer-softened Newtonian accelerations (G = 1).
-
-    Preserves the dtype of ``positions`` (float64 or float32) so fp32 runs
-    genuinely execute force accumulation in single precision.
-    """
-    dtype = positions.dtype
-    eps2 = dtype.type(softening_eps) * dtype.type(softening_eps)
-    n = positions.shape[0]
-    acc = np.zeros_like(positions, dtype=dtype)
+    """Direct O(N^2) Newtonian gravity with Plummer softening: r^2 + eps^2."""
+    dt = dtype_for_precision(precision)
+    pos = np.asarray(positions, dtype=dt)
+    m = np.asarray(masses, dtype=dt)
+    n = pos.shape[0]
+    acc = np.zeros((n, 3), dtype=dt)
+    eps2 = dt(softening_eps) * dt(softening_eps)
 
     for i in range(n):
-        rx = positions[i, 0]
-        ry = positions[i, 1]
-        rz = positions[i, 2]
-        ax = dtype.type(0.0)
-        ay = dtype.type(0.0)
-        az = dtype.type(0.0)
+        ax = dt(0.0)
+        ay = dt(0.0)
+        az = dt(0.0)
+        xi, yi, zi = pos[i, 0], pos[i, 1], pos[i, 2]
         for j in range(n):
             if i == j:
                 continue
-            dx = positions[j, 0] - rx
-            dy = positions[j, 1] - ry
-            dz = positions[j, 2] - rz
-            dist2 = dx * dx + dy * dy + dz * dz + eps2
-            inv_dist = dtype.type(1.0) / np.sqrt(dist2)
-            inv_dist3 = inv_dist * inv_dist * inv_dist
-            s = masses[j] * inv_dist3
+            dx = pos[j, 0] - xi
+            dy = pos[j, 1] - yi
+            dz = pos[j, 2] - zi
+            r2 = dx * dx + dy * dy + dz * dz + eps2
+            inv_r = dt(1.0) / np.sqrt(r2)
+            inv_r3 = inv_r * inv_r * inv_r
+            s = m[j] * inv_r3
             ax = ax + s * dx
             ay = ay + s * dy
             az = az + s * dz
@@ -108,134 +108,113 @@ def compute_accelerations(
     return acc
 
 
-def compute_diagnostics(
-    positions: np.ndarray,
-    velocities: np.ndarray,
-    masses: np.ndarray,
-    softening_eps: float = 0.0,
-) -> dict[str, Any]:
-    """Compute exact KE, PE, E_total, linear momentum P, and angular momentum L.
-
-    Diagnostics are always accumulated in float64 for apples-to-apples error
-    measurement between fp64 and fp32 trajectories.
-    """
-    pos = np.asarray(positions, dtype=np.float64)
-    vel = np.asarray(velocities, dtype=np.float64)
-    m = np.asarray(masses, dtype=np.float64)
-    eps2 = float(softening_eps) ** 2
+def compute_conserved(
+    state: State,
+    softening_eps: float | None = None,
+) -> Tuple[Dict[str, float], list[float], list[float]]:
+    """Compute exact (energy_dict, linear_momentum_list, angular_momentum_list)."""
+    eps = state.softening_eps if softening_eps is None else softening_eps
+    pos = np.asarray(state.positions, dtype=np.float64)
+    vel = np.asarray(state.velocities, dtype=np.float64)
+    m = np.asarray(state.masses, dtype=np.float64)
     n = pos.shape[0]
+    eps2 = float(eps) * float(eps)
 
-    # Kinetic energy: 0.5 * sum(m_i * |v_i|^2)
-    ke = 0.5 * float(np.sum(m * np.sum(vel * vel, axis=1)))
+    # Kinetic energy
+    ke = 0.0
+    for i in range(n):
+        vx, vy, vz = vel[i, 0], vel[i, 1], vel[i, 2]
+        ke += 0.5 * m[i] * (vx * vx + vy * vy + vz * vz)
 
-    # Potential energy: -sum_{i<j} (m_i * m_j) / sqrt(|r_j - r_i|^2 + eps^2)
+    # Potential energy (unique pairs i < j)
     pe = 0.0
     for i in range(n):
+        xi, yi, zi = pos[i, 0], pos[i, 1], pos[i, 2]
         for j in range(i + 1, n):
-            dx = pos[j, 0] - pos[i, 0]
-            dy = pos[j, 1] - pos[i, 1]
-            dz = pos[j, 2] - pos[i, 2]
+            dx = pos[j, 0] - xi
+            dy = pos[j, 1] - yi
+            dz = pos[j, 2] - zi
             dist = float(np.sqrt(dx * dx + dy * dy + dz * dz + eps2))
-            pe -= float(m[i] * m[j]) / dist
+            pe -= m[i] * m[j] / dist
 
-    e_total = ke + pe
+    # Linear and angular momentum
+    px = py = pz = 0.0
+    lx = ly = lz = 0.0
+    for i in range(n):
+        mi = m[i]
+        rx, ry, rz = pos[i, 0], pos[i, 1], pos[i, 2]
+        vx, vy, vz = vel[i, 0], vel[i, 1], vel[i, 2]
+        px += mi * vx
+        py += mi * vy
+        pz += mi * vz
+        lx += mi * (ry * vz - rz * vy)
+        ly += mi * (rz * vx - rx * vz)
+        lz += mi * (rx * vy - ry * vx)
 
-    # Linear momentum: sum(m_i * v_i)
-    p = np.sum(m[:, None] * vel, axis=0)
-
-    # Angular momentum: sum(m_i * (r_i x v_i))
-    l = np.sum(m[:, None] * np.cross(pos, vel), axis=0)
-
-    return {
-        "energy": {
-            "ke": ke,
-            "pe": pe,
-            "total": e_total,
-        },
-        "momentum": [float(p[0]), float(p[1]), float(p[2])],
-        "angular_momentum": [float(l[0]), float(l[1]), float(l[2])],
+    energy = {
+        "kinetic": float(ke),
+        "potential": float(pe),
+        "total": float(ke + pe),
     }
+    momentum = [float(px), float(py), float(pz)]
+    angular_momentum = [float(lx), float(ly), float(lz)]
+    return energy, momentum, angular_momentum
 
 
 def step_velocity_verlet(
-    state: SimulationState,
-    dt: float,
+    state: State,
+    dt_step: float,
+    softening_eps: float,
     acc: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Advance ``state`` in-place by one kick-drift-kick Velocity-Verlet step.
-
-    Returns the newly computed acceleration array at the end of the step so
-    loops can reuse it on the next kick without a redundant O(N^2) force call.
-    """
-    dtype = state.positions.dtype
-    dt_t = dtype.type(dt)
-    half_dt = dtype.type(0.5) * dt_t
+    """Advance state in-place by one kick-drift-kick Velocity-Verlet step."""
+    precision = state.precision
+    ftype = dtype_for_precision(precision)
+    h = ftype(dt_step)
+    half_h = ftype(0.5) * h
 
     if acc is None:
-        acc = compute_accelerations(state.positions, state.masses, state.softening_eps)
+        acc = compute_accelerations(state.positions, state.masses, softening_eps, precision)
 
-    # 1. Half kick
-    state.velocities = state.velocities + half_dt * acc
-    # 2. Full drift
-    state.positions = state.positions + dt_t * state.velocities
-    # 3. Recompute forces at new positions
-    new_acc = compute_accelerations(state.positions, state.masses, state.softening_eps)
-    # 4. Half kick
-    state.velocities = state.velocities + half_dt * new_acc
+    # First half-kick
+    state.velocities = (state.velocities + half_h * acc).astype(ftype, copy=False)
+    # Full drift
+    state.positions = (state.positions + h * state.velocities).astype(ftype, copy=False)
+    # Recompute accelerations at new positions
+    acc_new = compute_accelerations(state.positions, state.masses, softening_eps, precision)
+    # Second half-kick
+    state.velocities = (state.velocities + half_h * acc_new).astype(ftype, copy=False)
 
     state.step += 1
-    state.time_code = float(state.time_code + float(dt_t))
-    state.dt = float(dt)
-    return new_acc
+    state.time_code = float(state.step * float(h))
+    state.dt = float(h)
+    state.softening_eps = float(ftype(softening_eps))
+    return acc_new
 
 
-def integrate(
-    initial_state: SimulationState,
-    dt: float,
-    n_steps: int,
-    precision: Precision = "fp64",
-) -> SimulationState:
-    """Integrate a copy of ``initial_state`` for ``n_steps`` using Velocity-Verlet."""
-    state = initial_state.cast_precision(precision)
-    state.dt = float(dt)
-    acc = compute_accelerations(state.positions, state.masses, state.softening_eps)
-    for _ in range(n_steps):
-        acc = step_velocity_verlet(state, dt, acc)
+def run_velocity_verlet(
+    initial: State,
+    steps: int,
+    dt_step: float | None = None,
+    softening_eps: float | None = None,
+    precision: str | None = None,
+) -> State:
+    """Run Velocity-Verlet for `steps` steps and return the final state."""
+    prec = initial.precision if precision is None else precision
+    state = cast_state(initial, prec)
+    h = state.dt if dt_step is None else dt_step
+    eps = state.softening_eps if softening_eps is None else softening_eps
+    ftype = dtype_for_precision(prec)
+    h_typed = float(ftype(h))
+    eps_typed = float(ftype(eps))
+    state.dt = h_typed
+    state.softening_eps = eps_typed
+    state.integrator = "velocity_verlet"
+
+    if steps <= 0:
+        return state
+
+    acc = compute_accelerations(state.positions, state.masses, eps_typed, prec)
+    for _ in range(steps):
+        acc = step_velocity_verlet(state, h_typed, eps_typed, acc)
     return state
-
-
-def has_non_finite(state: SimulationState) -> bool:
-    """Return True if any position, velocity, mass, or radius is NaN or Inf."""
-    return bool(
-        not np.all(np.isfinite(state.positions))
-        or not np.all(np.isfinite(state.velocities))
-        or not np.all(np.isfinite(state.masses))
-        or not np.all(np.isfinite(state.radii))
-    )
-
-
-def state_to_snapshot(state: SimulationState) -> dict[str, Any]:
-    """Serialize a ``SimulationState`` into the canonical Phase 0 JSON schema."""
-    diag = compute_diagnostics(
-        state.positions,
-        state.velocities,
-        state.masses,
-        state.softening_eps,
-    )
-    return {
-        "schema_version": SCHEMA_VERSION,
-        "seed": int(state.seed),
-        "integrator": state.integrator,
-        "precision": state.precision,
-        "dt": float(state.dt),
-        "softening_eps": float(state.softening_eps),
-        "positions": [[float(c) for c in row] for row in state.positions],
-        "velocities": [[float(c) for c in row] for row in state.velocities],
-        "masses": [float(m) for m in state.masses],
-        "radii": [float(r) for r in state.radii],
-        "step": int(state.step),
-        "time_code": float(state.time_code),
-        "energy": diag["energy"],
-        "momentum": diag["momentum"],
-        "angular_momentum": diag["angular_momentum"],
-    }

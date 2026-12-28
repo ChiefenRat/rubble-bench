@@ -1,112 +1,72 @@
 use rubble_bench_core::{
-    figure_eight_three_body, kepler_two_body, plummer_16, vec3_norm,
+    cast_to_f32, compute_conserved_f32, compute_conserved_f64, figure_eight_f64,
+    kepler_two_body_f64, plummer_16_f64, run_velocity_verlet_f32, run_velocity_verlet_f64,
 };
 
-fn rel_error(now: f64, reference: f64) -> f64 {
-    (now - reference).abs() / reference.abs().max(1e-15)
+fn vec_norm(v: [f64; 3]) -> f64 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+
+fn vec_diff_norm(a: [f64; 3], b: [f64; 3]) -> f64 {
+    vec_norm([a[0] - b[0], a[1] - b[1], a[2] - b[2]])
 }
 
 #[test]
-fn nan_inf_and_determinism_plummer16() {
-    let mut a = plummer_16(1337, 0.05);
-    let mut b = plummer_16(1337, 0.05);
-    a.integrate(0.005, 100);
-    b.integrate(0.005, 100);
-
-    assert!(!a.has_non_finite(), "detected NaN/Inf in plummer_16");
-    assert_eq!(a.positions, b.positions, "non-deterministic positions");
-    assert_eq!(a.velocities, b.velocities, "non-deterministic velocities");
+fn kepler_circular_fp64_conserves_energy_and_angular_momentum() {
+    let mut st = kepler_two_body_f64(0.0, 0, 0.005, 0.0);
+    let (e0, _, l0) = compute_conserved_f64(&st);
+    run_velocity_verlet_f64(&mut st, 1257);
+    let (e1, _, l1) = compute_conserved_f64(&st);
+    let de = (e1.total - e0.total).abs() / e0.total.abs();
+    let dl = vec_diff_norm(l1, l0) / vec_norm(l0);
+    assert!(de < 1e-6, "dE/E too large: {}", de);
+    assert!(dl < 1e-12, "dL/L too large: {}", dl);
 }
 
 #[test]
-fn kepler_circular_e0_fp64_and_fp32() {
-    let (init, period) = kepler_two_body(0.0);
-    let n_steps = 2000u64;
-    let dt = period / (n_steps as f64);
-    let d0 = init.diagnostics();
-    let l0 = vec3_norm(d0.angular_momentum);
-
-    let mut s64 = init.clone();
-    s64.integrate(dt, n_steps);
-    let d64 = s64.diagnostics();
-    assert!(rel_error(d64.total, d0.total) < 1e-6);
-    assert!(rel_error(vec3_norm(d64.angular_momentum), l0) < 1e-12);
-
-    let mut s32 = init.to_f32();
-    s32.integrate(dt as f32, n_steps);
-    let d32 = s32.diagnostics();
-    assert!(rel_error(d32.total, d0.total) < 1e-3);
-    assert!(rel_error(vec3_norm(d32.angular_momentum), l0) < 1e-3);
+fn kepler_circular_fp32_conserves_within_fp32_budget() {
+    let st0 = kepler_two_body_f64(0.0, 0, 0.005, 0.0);
+    let mut st = cast_to_f32(&st0);
+    let (e0, _, l0) = compute_conserved_f32(&st);
+    run_velocity_verlet_f32(&mut st, 1257);
+    let (e1, _, l1) = compute_conserved_f32(&st);
+    let de = (e1.total - e0.total).abs() / e0.total.abs();
+    let dl = vec_diff_norm(l1, l0) / vec_norm(l0);
+    assert!(de < 1e-3, "fp32 dE/E too large: {}", de);
+    assert!(dl < 1e-3, "fp32 dL/L too large: {}", dl);
 }
 
 #[test]
-fn kepler_eccentric_e05_fp64_and_fp32() {
-    let (init, period) = kepler_two_body(0.5);
-    let n_steps = 4000u64;
-    let dt = period / (n_steps as f64);
-    let d0 = init.diagnostics();
-    let l0 = vec3_norm(d0.angular_momentum);
-
-    let mut s64 = init.clone();
-    s64.integrate(dt, n_steps);
-    let d64 = s64.diagnostics();
-    assert!(rel_error(d64.total, d0.total) < 1e-4);
-    assert!(rel_error(vec3_norm(d64.angular_momentum), l0) < 1e-12);
-
-    let mut s32 = init.to_f32();
-    s32.integrate(dt as f32, n_steps);
-    let d32 = s32.diagnostics();
-    assert!(rel_error(d32.total, d0.total) < 1e-2);
-    assert!(rel_error(vec3_norm(d32.angular_momentum), l0) < 1e-2);
-}
-
-#[test]
-fn figure_eight_period_return_fp64() {
-    let (init, period) = figure_eight_three_body();
-    let n_steps = 4000u64;
-    let dt = period / (n_steps as f64);
-    let d0 = init.diagnostics();
-
-    let mut s64 = init.clone();
-    s64.integrate(dt, n_steps);
-    let d1 = s64.diagnostics();
-
-    let mut max_dr = 0.0f64;
-    for i in 0..3 {
-        let dx = s64.positions[i][0] - init.positions[i][0];
-        let dy = s64.positions[i][1] - init.positions[i][1];
-        let dz = s64.positions[i][2] - init.positions[i][2];
-        let dr = (dx * dx + dy * dy + dz * dz).sqrt();
+fn figure_eight_returns_after_one_period() {
+    let st0 = figure_eight_f64(0, 0.002, 0.0);
+    let (e0, _, _) = compute_conserved_f64(&st0);
+    let mut st1 = st0.clone();
+    run_velocity_verlet_f64(&mut st1, 3163);
+    let (e1, _, _) = compute_conserved_f64(&st1);
+    let mut max_dr = 0.0_f64;
+    for i in 0..st0.positions.len() {
+        let dr = vec_diff_norm(st1.positions[i], st0.positions[i]);
         if dr > max_dr {
             max_dr = dr;
         }
     }
-
-    assert!(max_dr < 1e-3, "figure-8 position error too large: {}", max_dr);
-    assert!(rel_error(d1.total, d0.total) < 1e-5);
+    let de = (e1.total - e0.total).abs() / e0.total.abs();
+    assert!(max_dr < 1e-3, "fig8 max_dr too large: {}", max_dr);
+    assert!(de < 1e-5, "fig8 dE/E too large: {}", de);
 }
 
 #[test]
-fn plummer_16_conservation_fp64() {
-    let init = plummer_16(42, 0.05);
-    let d0 = init.diagnostics();
-    let mut s64 = init;
-    s64.integrate(0.005, 200);
-    let d1 = s64.diagnostics();
-
-    let de = rel_error(d1.total, d0.total);
-    let dp = vec3_norm([
-        d1.momentum[0] - d0.momentum[0],
-        d1.momentum[1] - d0.momentum[1],
-        d1.momentum[2] - d0.momentum[2],
-    ]);
-    let dl = vec3_norm([
-        d1.angular_momentum[0] - d0.angular_momentum[0],
-        d1.angular_momentum[1] - d0.angular_momentum[1],
-        d1.angular_momentum[2] - d0.angular_momentum[2],
-    ]);
-
-    assert!(de < 1e-3, "dE/E too large: {}", de);
-    assert!(dp < 1e-12, "|dP| too large: {}", dp);
-    assert!(dl < 1e-12, "|dL| too large: {}", dl);
+fn plummer_16_deterministic_and_conserving() {
+    let mut a = plummer_16_f64(1337, 0.005, 0.05);
+    let mut b = plummer_16_f64(1337, 0.005, 0.05);
+    let (e0, p0, l0) = compute_conserved_f64(&a);
+    run_velocity_verlet_f64(&mut a, 200);
+    run_velocity_verlet_f64(&mut b, 200);
+    assert_eq!(a.positions, b.positions);
+    assert_eq!(a.velocities, b.velocities);
+    let (e1, p1, l1) = compute_conserved_f64(&a);
+    let de = (e1.total - e0.total).abs() / e0.total.abs();
+    assert!(de < 1e-3, "plummer16 dE/E too large: {}", de);
+    assert!(vec_diff_norm(p1, p0) < 1e-12);
+    assert!(vec_diff_norm(l1, l0) < 1e-12);
 }

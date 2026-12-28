@@ -1,115 +1,74 @@
-# rubble-bench Specification (Phase 0 — v0.1.0)
+# rubble-bench Specification (Phase 1 — Schema v1.0)
 
-## 1. Purpose & Separation Rule
+## 1. Unit System (Hénon / N-body Code Units)
 
-`rubble-bench` is a headless, reproducible precision-benchmark suite for low-velocity collisional N-body and rubble-pile gravitational dynamics.
-
-- Target directory: `C:\rubble-bench`
-- Legacy prototype (untouched): `C:\MathematicalTheoremSolver\project.godot`
-- Reference Python environment: `C:\MathematicalTheoremSolver\math_lab\.venv` (Python 3.14.6, NumPy, REBOUND 5.2.5)
-
----
-
-## 2. Unit System
-
-### 2.1 Code Units (N-body / Hénon Dimensionless)
-All internal physics kernels run in dimensionless code units:
+All internal integrators operate in dimensionless N-body code units with:
 
 - Gravitational constant: `G = 1`
 - Reference mass: `M = 1`
 - Reference length: `R = 1`
+- Reference time: `T = sqrt(R^3 / (G * M)) = 1`
 
-### 2.2 Conversion to SI / Rubble-Pile Units
-Let $G_{\text{SI}} = 6.67430 \times 10^{-11}\ \text{m}^3\ \text{kg}^{-1}\ \text{s}^{-2}$. Choosing a reference length $L_0$ and mass $M_0$ determines every derived scale:
+### SI / Rubble-Pile Conversion Table
 
-| Quantity | Formula | Example ($L_0 = 1\text{ km},\ M_0 = 10^{12}\text{ kg}$) | SI / Rubble-Pile Unit |
+| Quantity | Code Unit | Example Scale (1 km Asteroid Rubble Pile) | SI Equivalent |
 | --- | --- | --- | --- |
-| Length | $L_0$ | $1000.0$ | $\text{m}$ ($1.0\text{ km}$) |
-| Mass | $M_0$ | $1.0 \times 10^{12}$ | $\text{kg}$ |
-| Time | $T_0 = \sqrt{L_0^3 / (G_{\text{SI}} M_0)}$ | $3870.767966$ | $\text{s}$ ($1.075213\text{ h}$) |
-| Velocity | $V_0 = L_0 / T_0 = \sqrt{G_{\text{SI}} M_0 / L_0}$ | $0.258347$ | $\text{m/s}$ |
-| Acceleration | $A_0 = L_0 / T_0^2 = G_{\text{SI}} M_0 / L_0^2$ | $6.674300 \times 10^{-5}$ | $\text{m/s}^2$ |
-| Energy | $E_0 = G_{\text{SI}} M_0^2 / L_0$ | $6.674300 \times 10^{10}$ | $\text{J}$ |
-| Angular momentum | $J_0 = M_0 L_0 V_0$ | $2.583467 \times 10^{14}$ | $\text{kg}\cdot\text{m}^2/\text{s}$ |
-| Reference density | $\rho_0 = M_0 / L_0^3$ | $1000.0$ | $\text{kg/m}^3$ ($1.000\text{ g/cm}^3$) |
+| Length | `1 R` | `1.0 km` | `1.0e3 m` |
+| Mass | `1 M` | `1.0e12 kg` | `1.0e12 kg` |
+| Density | `1 M / R^3` | `1.0 g/cm^3` | `1.0e3 kg/m^3` |
+| Time | `1 T` | `sqrt(R^3 / (G*M))` | `~3.87e3 s` |
+| Velocity | `1 R / T` | `~0.258 m/s` | `sqrt(G*M / R)` |
+| Energy | `1 G*M^2 / R` | `~6.67e10 J` | `G * M^2 / R` |
 
-*(Note: A uniform sphere of radius $R = L_0$ and mass $M_0 = 10^{12}\text{ kg}$ has bulk density $\rho_{\text{bulk}} = M_0 / (\frac{4}{3}\pi L_0^3) \approx 0.238732\ \text{g/cm}^3$. Scale $M_0$ linearly to match target asteroid bulk densities, e.g., $1.2\text{--}2.5\text{ g/cm}^3$.)*
+## 2. Immutable Snapshot Schema v1.0
 
----
+Both Python (`python_ref/snapshot.py`) and Rust (`rust_core/src/snapshot.rs`) read and write identical JSON objects with these 15 required keys:
 
-## 3. Canonical Snapshot JSON Schema (`schema_version: "0.1.0"`)
-
-Both `python_ref` and `rust_core` emit identical snapshot JSON objects:
-
-```json
-{
-  "schema_version": "0.1.0",
-  "seed": 42,
-  "integrator": "velocity_verlet_kdk",
-  "precision": "fp64",
-  "dt": 0.005,
-  "softening_eps": 0.05,
-  "positions": [[0.0, 0.0, 0.0]],
-  "velocities": [[0.0, 0.0, 0.0]],
-  "masses": [0.0625],
-  "radii": [0.03],
-  "step": 200,
-  "time_code": 1.0,
-  "energy": {
-    "ke": 0.0,
-    "pe": 0.0,
-    "total": 0.0
-  },
-  "momentum": [0.0, 0.0, 0.0],
-  "angular_momentum": [0.0, 0.0, 0.0]
-}
-```
-
-| Field | Type | Notes |
+| Key | JSON Type | Description |
 | --- | --- | --- |
-| `schema_version` | `string` | Always `"0.1.0"` for Phase 0. |
-| `seed` | `integer` | Unsigned 64-bit seed passed to `SplitMix64` (`0` for analytic orbits). |
-| `integrator` | `string` | `"velocity_verlet_kdk"`. |
-| `precision` | `string` | `"fp64"` or `"fp32"`. |
-| `dt` | `number` | Fixed timestep in code units. |
-| `softening_eps` | `number` | Plummer softening length $\varepsilon$ in code units. |
-| `positions` | `number[N][3]` | Particle positions in COM frame. |
-| `velocities` | `number[N][3]` | Particle velocities in COM frame. |
-| `masses` | `number[N]` | Particle masses. |
-| `radii` | `number[N]` | Physical/collision radii (stored for Phase 1+ contact checks). |
-| `step` | `integer` | Completed integration steps. |
-| `time_code` | `number` | Elapsed simulation time in code units. |
-| `energy` | `object` | `ke`, `pe`, and `total` evaluated in `fp64`. |
-| `momentum` | `number[3]` | Total linear momentum $\mathbf{P} = \sum m_i \mathbf{v}_i$ in `fp64`. |
-| `angular_momentum` | `number[3]` | Total angular momentum $\mathbf{L} = \sum m_i (\mathbf{r}_i \times \mathbf{v}_i)$ in `fp64`. |
+| `schema_version` | string | Fixed version string: `"1.0"` |
+| `seed` | integer (u64) | Deterministic PRNG seed used to generate the fixture |
+| `integrator` | string | Integrator name (e.g., `"velocity_verlet"`, `"rebound_ias15"`) |
+| `precision` | string | Floating-point precision: `"fp64"` or `"fp32"` |
+| `dt` | number | Fixed timestep in code units (or nominal output interval for IAS15) |
+| `softening_eps` | number | Plummer gravitational softening length `eps` in code units |
+| `step` | integer (u64) | Current step index |
+| `time_code` | number | Elapsed simulation time in code units |
+| `masses` | array of numbers | Length `N` particle masses |
+| `radii` | array of numbers | Length `N` particle radii |
+| `positions` | array of `[x, y, z]` | Length `N` position vectors in code units |
+| `velocities` | array of `[vx, vy, vz]` | Length `N` velocity vectors in code units |
+| `energy` | object | `{ "kinetic": ..., "potential": ..., "total": ... }` |
+| `momentum` | `[px, py, pz]` | Total linear momentum vector |
+| `angular_momentum` | `[lx, ly, lz]` | Total angular momentum vector |
 
----
+### Formatting & Hashing Rules
 
-## 4. Hardware Budgets
+- **Rust float formatting:** `{:.17e}` for `f64` and `{:.9e}` for `f32` (guaranteed lossless round-trip for IEEE-754 finite values).
+- **Content hash:** SHA-256 over canonical UTF-8 JSON (`sort_keys=True`, `separators=(",", ":")`, `ensure_ascii=True`) with normalized numeric values so identical states yield identical digests.
+- **Immutability:** Snapshot files are treated as write-once artifacts. Never mutate a saved snapshot in place.
 
-- **RAM:** 16 GB system total — **6 GB hard cap** per benchmark sweep.
-- **VRAM:** RTX 4060 (8 GB) — unused in Phase 0–1 (CPU-only validation).
-- **Disk:** ~80 GB free NVMe — **35 GB hard cap** for active outputs in `runs/`.
+## 3. Standard Fixtures (Deterministic Across Languages)
 
----
+| Fixture | Bodies (`N`) | Default `dt` | Default `eps` | Default `steps` | Notes |
+| --- | --- | --- | --- | --- | --- |
+| `kepler_e0` | 2 | `0.005` | `0.0` | `1257` | Circular binary (`e = 0`, ~1 orbit, `T = 2*pi`) |
+| `kepler_e05` | 2 | `0.001` | `0.0` | `6283` | Eccentric binary (`e = 0.5`, ~1 orbit, `T = 2*pi`) |
+| `fig8` | 3 | `0.002` | `0.0` | `3163` | Chenciner–Montgomery figure-eight (`T ≈ 6.32591398`) |
+| `plummer16` | 16 | `0.005` | `0.05` | `200` | Seeded via SplitMix64 (bit-identical ICs in Python & Rust) |
 
-## 5. Hard Exit Gates (Phase 0 → Phase 5)
+## 4. Phase Exit Gates
 
-| Phase | Milestone | Hard Exit Gate |
-| --- | --- | --- |
-| **Phase 0** | Starter Repo & Reference Truth | `python -m python_ref.check` passes all analytic checks + REBOUND IAS15 diff `< 1e-3`; `rust_core` `cargo test` passes with zero external deps; deterministic same-seed parity verified. |
-| **Phase 1** | Python ↔ Rust Parity & Sweep Harness | Automated cross-language snapshot diff `< 1e-12` (`fp64`) and `< 1e-5` (`fp32`) across `kepler`, `fig8`, and `plummer16`; memory usage logged and capped `<= 6 GB`. |
-| **Phase 2** | Low-Velocity Collisions & Contact Model | Restitution + friction contact solver validated against analytic 2-sphere collision, resting contact, and rolling tests with no tunneling or energy injection. |
-| **Phase 3** | Performance Scaling / GPU Prototype | Benchmarked `O(N^2)` vs tree/grid or GPU kernel (RTX 4060 8 GB) matching Phase 1–2 error bounds with measured speedup and VRAM ceiling logged. |
-| **Phase 4** | Rubble-Pile Formation & Tidal Benchmarks | Reproducible multi-hundred/thousand-particle rubble-pile collapse and slow-impact sweeps with statistical ensemble bands and disk usage `<= 35 GB`. |
-| **Phase 5** | Report & Frozen Release | Tagged release with full provenance manifests, reproducible scripts, comparison plots, and archived baseline snapshots. |
+- **Phase 0 (v0.1.0):** Repo skeleton, Python ref Velocity-Verlet, Rust skeleton, health check passing.
+- **Phase 1 (v0.2.0 — current):** Snapshot Schema v1.0, SHA-256 content hash, Rust CLI `--emit-snapshot`, exact Python ↔ Rust ↔ REBOUND IAS15 parity harness.
+- **Phase 2:** Low-velocity collisional physics (restitution, friction, contact damping).
+- **Phase 3:** GPU compute shader parity against Phase 1/2 CPU snapshots.
+- **Phase 4:** Large-N sweeps inside hardware caps (6 GB RAM / 35 GB NVMe).
+- **Phase 5:** Read-only Godot 4 viewer consuming immutable snapshots.
 
----
+## 5. Hardware Budgets & Guardrails
 
-## 6. What NOT to Build in Phase 0 (Guardrails)
-
-- Do **not** modify `C:\MathematicalTheoremSolver\project.godot`.
-- Do **not** add a 3D renderer, Godot bridge, or GUI inside `rubble-bench`.
-- Do **not** add external Rust crates in `rust_core/Cargo.toml` (keep offline compilation instant).
-- Do **not** implement collisions, adhesion, SPH, or GPU kernels before Phase 0 pure-gravity gates pass.
-- Do **not** commit large run outputs or freeze-frame dumps (keep `runs/` ignored in `.gitignore`).
+- RAM hard cap: **6 GB per sweep** (on 16 GB host)
+- NVMe hard cap: **35 GB active data** (on ~80 GB free)
+- GPU: RTX 4060 8 GB VRAM (reserved for Phase 3+)
+- **Phase 1 exclusions:** No collisions, no GPU shaders, no Godot viewer code, no external Rust crates.

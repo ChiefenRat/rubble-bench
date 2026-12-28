@@ -1,109 +1,67 @@
-# rubble-bench (v0.1.0 — Phase 0)
+# rubble-bench (v0.2.0 — Phase 1)
 
-A decoupled, reproducible **low-velocity collisional N-body / rubble-pile precision-benchmark suite**.
+Decoupled, reproducible low-velocity collisional N-body / rubble-pile precision-benchmark suite.
 
-> **Important:** This repository lives in its own folder (`C:\rubble-bench`). Your separate legacy prototype at `C:\MathematicalTheoremSolver\project.godot` stays **completely untouched**.
+> **Important:** Your separate legacy prototype at `C:\MathematicalTheoremSolver\project.godot` is completely untouched. Everything here lives cleanly inside `C:\rubble-bench`.
 
----
+## What's New in Phase 1 (v0.2.0)
 
-## Hardware Budgets (Phase 0 Defaults)
+Phase 1 adds **immutable versioned snapshots (Schema v1.0)** and **cross-language parity testing** with zero external Rust dependencies:
 
-| Resource | System Spec | Hard Cap per Sweep / Dataset |
-| --- | --- | --- |
-| System RAM | 16 GB | **6 GB** max per sweep |
-| GPU VRAM | RTX 4060 (8 GB) | Reserved for later GPU phases (Phase 3+) |
-| NVMe Storage | ~80 GB free | **35 GB** max active data in `runs/` |
+- **Snapshot Schema v1.0 Writer/Reader** (`python_ref/snapshot.py` & `rust_core/src/snapshot.rs`): Writes and reads identical JSON snapshots with full IEEE-754 round-trip precision (`{:.17e}` for `f64`, `{:.9e}` for `f32`) and canonical SHA-256 content hashing.
+- **Rust CLI Snapshot Mode** (`rust_core/src/main.rs`): Run any fixture from the command line with `--fixture`, `--precision`, `--steps`, `--dt`, `--eps`, `--seed`, and `--emit-snapshot <path>`.
+- **Cross-Language Parity Harness** (`python_ref/parity.py`): Compares Python `fp64`, Python `fp32`, Rust `fp64`, Rust `fp32`, and optional REBOUND 5.2.5 `IAS15` ground truth on the exact same fixtures.
+- **Updated Health Check** (`python_ref/check.py`): Now includes `snapshot_roundtrip_hash`.
+- **Rust Snapshot Tests** (`rust_core/tests/snapshot.rs`): Verifies schema keys, finite values, array counts, and deterministic serialization.
 
----
+## What Does "Parity Testing" Mean?
+
+When you write the same physics simulation in two languages (Python and Rust) or two precisions (`fp64` and `fp32`), tiny bugs—like a wrong sign, missing softening term, slightly different initial condition, or `f32` rounding mistake—can silently change the orbit.
+
+**Parity testing** runs the exact same starting state through every engine and compares the final particle positions (`max_dr`), velocities (`max_dv`), energy drift (`dE/E`), and angular momentum drift (`dL/L`). If two engines match within strict numerical tolerances, they agree on the physics. If any check fails, `--dump-on-fail` saves a particle-by-particle diff to `runs/parity_fail_<name>.json` so you can inspect the exact mismatch.
+
+## Hardware Budgets
+
+- **RAM:** 16 GB system (6 GB hard cap per sweep)
+- **GPU:** RTX 4060 8 GB VRAM (reserved for Phase 3+)
+- **Storage:** ~80 GB free NVMe (35 GB active data cap)
 
 ## Quickstart (Windows PowerShell)
 
-### 1. Extract the repo
-Extract `rubble_bench_v0_1_0.zip` directly into `C:\rubble-bench` so you see `README.md`, `SPEC.md`, `python_ref\`, and `rust_core\` right inside `C:\rubble-bench`.
+Extract `rubble_bench_v0_2_0.zip` directly over `C:\rubble-bench` (it has a flat root with no `.git\` directory, so you can inspect every change with `git status` and `git diff`).
 
 ```powershell
 cd C:\rubble-bench
-```
 
-### 2. Run the 1-second Python health check
-Use your existing virtual environment (which already has Python 3.14.6, NumPy, and REBOUND 5.2.5):
-
-```powershell
-C:\MathematicalTheoremSolver\math_lab\.venv\Scripts\python.exe -m python_ref.check
-```
-
-You can also run the script directly:
-
-```powershell
-C:\MathematicalTheoremSolver\math_lab\.venv\Scripts\python.exe python_ref\check.py
-```
-
-Optional debugging flags:
-
-```powershell
-# Inspect a single timestep (step 5) of Kepler e=0.5 as JSON
-C:\MathematicalTheoremSolver\math_lab\.venv\Scripts\python.exe python_ref\check.py --debug-step 5
-
-# Turn off automatic JSON freeze-frame dumps on failure
-C:\MathematicalTheoremSolver\math_lab\.venv\Scripts\python.exe python_ref\check.py --no-dump-on-fail
-```
-
-### 3. Run the Rust core tests (`rust_core/`)
-`rust_core` has **zero external dependencies**, so it compiles completely offline:
-
-```powershell
+# 1. Build and test the zero-dependency Rust core
 cd C:\rubble-bench\rust_core
+cargo build
 cargo test
+cd C:\rubble-bench
+
+# 2. Run the Python health check (includes snapshot_roundtrip_hash)
+C:\MathematicalTheoremSolver\math_lab\.venv\Scripts\python.exe -m python_ref.check
+
+# 3. Run the cross-language parity harness (Python vs. Rust vs. REBOUND IAS15)
+C:\MathematicalTheoremSolver\math_lab\.venv\Scripts\python.exe -m python_ref.parity
+
+# 4. Optional: emit a single Rust snapshot manually
+.\rust_core\target\debug\rubble_bench_core.exe --fixture fig8 --precision fp64 --steps 200 --dt 0.005 --eps 0.0 --seed 1337 --emit-snapshot runs\fig8_rust_fp64.json
+
+# 5. Optional: inspect a single Python debug step as JSON
+C:\MathematicalTheoremSolver\math_lab\.venv\Scripts\python.exe -m python_ref.check --debug-step 5
 ```
 
-Optional CLI snapshot output (prints canonical Phase 0 JSON):
+## Reading the Output
 
-```powershell
-cargo run -- kepler fp64
-cargo run -- fig8 fp64
-cargo run -- plummer16 fp32
-```
+- `[PASS]` — Metric is within the strict tolerance for that engine/precision pair.
+- `[FAIL]` — Metric exceeded tolerance; inspect `runs/parity_fail_<name>.json` (or `runs/fail_<name>.json`) for the exact particle-by-particle diff.
+- `[SKIP]` — Optional dependency not present in the current environment (e.g., `rebound` not installed or Rust binary not yet compiled).
 
----
+## Phase 1 Exit Gate
 
-## How to Read Every `PASS` / `FAIL` / `SKIP` Line
-
-When you run `python_ref/check.py`, each line checks one physics or engineering rule:
-
-| Check | What it verifies in plain English |
-| --- | --- |
-| `nan_inf_check` | No particle exploded into `NaN` or `Inf` during a 200-step cluster run. |
-| `determinism_same_seed` | Running the exact same seed twice gives **bit-identical** positions and velocities. |
-| `kepler_circular_e0_fp64` | Circular two-body orbit (`e=0`) in double precision (`fp64`) keeps energy drift `< 1e-6` and angular momentum drift `< 1e-12`. |
-| `kepler_circular_e0_fp32` | Same orbit in single precision (`fp32`) stays within `< 1e-3` energy and angular momentum drift. |
-| `kepler_eccentric_e05_fp64` | Eccentric orbit (`e=0.5`) in `fp64` keeps energy drift `< 1e-4` and angular momentum drift `< 1e-12`. |
-| `kepler_eccentric_e05_fp32` | Same eccentric orbit in `fp32` stays within `< 1e-2` energy and angular momentum drift. |
-| `figure_eight_period_fp64` | Three-body Chenciner-Montgomery figure-eight returns to its starting positions after one full period (`max_dr < 1e-3`, `dE/E < 1e-5`). |
-| `plummer_16_conservation` | A 16-body bound cluster conserves total energy (`< 1e-3`), linear momentum (`< 1e-12`), and angular momentum (`< 1e-12`). |
-| `rebound_ias15_diff` | Compares our Velocity-Verlet solver against REBOUND's high-order `IAS15` integrator (`max_dr < 1e-3`). Shows `SKIP` cleanly if `rebound` is not installed in the active Python environment. |
-
-If any check prints `FAIL`, `--dump-on-fail` (ON by default) saves a freeze-frame JSON file at `runs\fail_<test>.json` with the exact step, particle positions, velocities, masses, and divergence metrics so you can inspect what went wrong immediately.
-
----
-
-## Repository Layout
-
-```text
-C:\rubble-bench\
-├── README.md           # This quickstart guide
-├── SPEC.md             # Phase 0 units, snapshot schema, exit gates & guardrails
-├── LICENSE             # MIT license
-├── .gitignore          # Ignores runs/, target/, .venv/, __pycache__/
-├── python_ref/
-│   ├── __init__.py
-│   ├── integrators.py  # fp64 & fp32 Velocity-Verlet (kick-drift-kick) + JSON serializer
-│   ├── fixtures.py     # kepler_two_body, figure_eight_three_body, plummer_16 (SplitMix64)
-│   ├── rebound_ref.py  # Optional REBOUND IAS15 / WHFast wrapper
-│   └── check.py        # One-command plain-English health check
-├── rust_core/
-│   ├── Cargo.toml      # Zero external dependencies
-│   ├── src/lib.rs      # fp64 & fp32 Velocity-Verlet kernels + SplitMix64 + JSON output
-│   ├── src/main.rs     # Tiny CLI: kepler | fig8 | plummer16 [fp64|fp32]
-│   └── tests/analytic.rs
-└── runs/               # Local outputs & fail_*.json freeze-frame dumps (gitignored)
-```
+- Zero external crates in `rust_core/Cargo.toml`.
+- `cargo test` passes both `tests/analytic.rs` and `tests/snapshot.rs`.
+- `python -m python_ref.check` passes all checks.
+- `python -m python_ref.parity` passes Python ↔ Rust ↔ REBOUND IAS15 across `kepler_e0`, `kepler_e05`, `fig8`, and `plummer16`.
+- No collisions, GPU shaders, or Godot viewer code in Phase 1.
