@@ -1,14 +1,11 @@
-"""Phase 5b disruption-threshold (v*) analyzer and zero-dependency SVG plot generator.
+"""Phase 5c disruption-threshold (v*) analyzer and polished zero-dependency SVG plot generator.
 
 Reads any `runs/rubble_sweeps/<sweep_id>/results.csv` and writes next to it:
-  - boundary_summary.json  (interpolated v* per (b, mu_s, mu_r) and friction shift delta_v*)
-  - plot_mlr_vs_v.svg      (M_lr/M_tot vs v_imp curves comparing frictionless vs. frictional)
-  - plot_phase_map.svg     (side-by-side 2D (v_imp, b) outcome phase maps)
+  - boundary_summary.json  (mean, std, and per-seed v* values plus friction shift delta_v*)
+  - plot_mlr_vs_v.svg      (M_lr/M_tot vs v_imp curves with ±1σ bands & non-overlapping threshold label)
+  - plot_phase_map.svg     (side-by-side 2D (v_imp, b) outcome phase maps with distinct H&R vs PD colors)
 
 Uses pure Python stdlib for SVG generation so it always works offline with zero extra packages.
-
-Usage:
-    python -m python_ref.plot_outcomes runs/rubble_sweeps/<sweep_id>
 """
 
 from __future__ import annotations
@@ -22,19 +19,31 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+# Distinct high-contrast colorblind-friendly palette
 OUTCOME_COLORS = {
-    "merger": "#2b8a3e",
-    "hit_and_run": "#f08c00",
-    "partial_disruption": "#e67700",
-    "catastrophic_disruption": "#c92a2a",
+    "merger": "#16a34a",                 # emerald green
+    "hit_and_run": "#0284c7",            # sky/steel blue (clearly distinct from PD)
+    "partial_disruption": "#ea580c",     # deep orange
+    "catastrophic_disruption": "#dc2626", # crimson red
 }
 
-B_COLORS = ["#1971c2", "#2f9e44", "#e8590c", "#7048e8", "#0c8599"]
+B_COLORS = ["#3b82f6", "#22c55e", "#f97316", "#a855f7", "#14b8a6"]
 
 
 def _load_rows(csv_path: Path) -> List[Dict[str, str]]:
     with csv_path.open("r", newline="", encoding="utf-8") as f:
         return list(csv.DictReader(f))
+
+
+def _mean_std(vals: List[float]) -> Tuple[float, float]:
+    n = len(vals)
+    if n == 0:
+        return 0.0, 0.0
+    m = sum(vals) / n
+    if n == 1:
+        return m, 0.0
+    var = sum((x - m) ** 2 for x in vals) / (n - 1)
+    return m, math.sqrt(var)
 
 
 def _interpolate_v_star(points: List[Tuple[float, float]], threshold: float = 0.5) -> Optional[float]:
@@ -51,13 +60,13 @@ def _interpolate_v_star(points: List[Tuple[float, float]], threshold: float = 0.
 
 def _write_mlr_svg(
     out_path: Path,
-    curve_means: Dict[Tuple[float, float, float], List[Tuple[float, float]]],
+    curve_stats: Dict[Tuple[float, float, float], List[Tuple[float, float, float, int]]],
     v_vals: List[float],
     b_vals: List[float],
     f_pairs: List[Tuple[float, float]],
 ) -> None:
-    w, h = 760, 440
-    pad_l, pad_r, pad_t, pad_b = 70, 210, 48, 56
+    w, h = 790, 450
+    pad_l, pad_r, pad_t, pad_b = 70, 235, 50, 56
     pw = w - pad_l - pad_r
     ph = h - pad_t - pad_b
 
@@ -84,10 +93,9 @@ def _write_mlr_svg(
     for y_tick in (0.0, 0.25, 0.5, 0.75, 1.0):
         yy = sy(y_tick)
         dash = ' stroke-dasharray="6,4"' if abs(y_tick - 0.5) < 1e-6 else ' stroke-dasharray="2,4"'
-        col = "#f59e0b" if abs(y_tick - 0.5) < 1e-6 else "#334155"
-        elems.append(f'<line x1="{pad_l}" y1="{yy:.1f}" x2="{pad_l + pw}" y2="{yy:.1f}" stroke="{col}" stroke-width="1.2"{dash}/>')
+        col = "#fbbf24" if abs(y_tick - 0.5) < 1e-6 else "#334155"
+        elems.append(f'<line x1="{pad_l}" y1="{yy:.1f}" x2="{pad_l + pw}" y2="{yy:.1f}" stroke="{col}" stroke-width="1.3"{dash}/>')
         elems.append(f'<text x="{pad_l - 8}" y="{yy + 4:.1f}" fill="#cbd5e1" font-family="sans-serif" font-size="11" text-anchor="end">{y_tick:.2f}</text>')
-    elems.append(f'<text x="{pad_l + 6}" y="{sy(0.5) - 6:.1f}" fill="#fbbf24" font-family="sans-serif" font-size="11">M_lr/M = 0.5 (v* threshold)</text>')
 
     # X grid
     for v_tick in v_vals:
@@ -95,27 +103,53 @@ def _write_mlr_svg(
         elems.append(f'<line x1="{xx:.1f}" y1="{pad_t}" x2="{xx:.1f}" y2="{pad_t + ph}" stroke="#334155" stroke-width="1" stroke-dasharray="2,4"/>')
         elems.append(f'<text x="{xx:.1f}" y="{pad_t + ph + 18}" fill="#cbd5e1" font-family="sans-serif" font-size="11" text-anchor="middle">{v_tick:.2f}</text>')
 
-    # Curves
-    leg_y = pad_t + 16
+    # Shaded ±1σ bands behind curves when multi-seed data exists
+    has_bands = False
     for bi, b in enumerate(b_vals):
         color = B_COLORS[bi % len(B_COLORS)]
         for (mu_s, mu_r) in f_pairs:
-            pts = curve_means.get((b, mu_s, mu_r), [])
+            pts = sorted(curve_stats.get((b, mu_s, mu_r), []), key=lambda p: p[0])
+            if not pts or max(p[3] for p in pts) < 2:
+                continue
+            has_bands = True
+            upper = [f"{sx(v):.1f},{sy(m + s):.1f}" for v, m, s, _ in pts]
+            lower = [f"{sx(v):.1f},{sy(m - s):.1f}" for v, m, s, _ in reversed(pts)]
+            elems.append(f'<polygon points="{" ".join(upper + lower)}" fill="{color}" fill-opacity="0.16" stroke="none"/>')
+
+    # Mean curves, error whiskers, and right-margin legend
+    leg_y = pad_t + 18
+    lx = pad_l + pw + 16
+    for bi, b in enumerate(b_vals):
+        color = B_COLORS[bi % len(B_COLORS)]
+        for (mu_s, mu_r) in f_pairs:
+            pts = sorted(curve_stats.get((b, mu_s, mu_r), []), key=lambda p: p[0])
             if not pts:
                 continue
-            pts_sorted = sorted(pts, key=lambda p: p[0])
-            poly = " ".join(f"{sx(v):.1f},{sy(m):.1f}" for v, m in pts_sorted)
+            poly = " ".join(f"{sx(v):.1f},{sy(m):.1f}" for v, m, _, _ in pts)
             is_fric = mu_s > 0.0 or mu_r > 0.0
             dash_attr = "" if is_fric else ' stroke-dasharray="6,4"'
             elems.append(f'<polyline fill="none" stroke="{color}" stroke-width="2.4"{dash_attr} points="{poly}"/>')
-            for v, m in pts_sorted:
-                elems.append(f'<circle cx="{sx(v):.1f}" cy="{sy(m):.1f}" r="3.5" fill="{color}" stroke="#0f172a" stroke-width="1"/>')
+            for v, m, s, n_s in pts:
+                xx = sx(v)
+                if n_s >= 2 and s > 0.0:
+                    y_hi = sy(m + s)
+                    y_lo = sy(m - s)
+                    elems.append(f'<line x1="{xx:.1f}" y1="{y_hi:.1f}" x2="{xx:.1f}" y2="{y_lo:.1f}" stroke="{color}" stroke-width="1.2" opacity="0.8"/>')
+                    elems.append(f'<line x1="{xx - 3:.1f}" y1="{y_hi:.1f}" x2="{xx + 3:.1f}" y2="{y_hi:.1f}" stroke="{color}" stroke-width="1.2" opacity="0.8"/>')
+                    elems.append(f'<line x1="{xx - 3:.1f}" y1="{y_lo:.1f}" x2="{xx + 3:.1f}" y2="{y_lo:.1f}" stroke="{color}" stroke-width="1.2" opacity="0.8"/>')
+                elems.append(f'<circle cx="{xx:.1f}" cy="{sy(m):.1f}" r="3.5" fill="{color}" stroke="#0f172a" stroke-width="1"/>')
 
             label = f"b={b:.2f} mu=({mu_s:.2f},{mu_r:.2f})"
-            lx = pad_l + pw + 16
             elems.append(f'<line x1="{lx}" y1="{leg_y - 4}" x2="{lx + 24}" y2="{leg_y - 4}" stroke="{color}" stroke-width="2.4"{dash_attr}/>')
             elems.append(f'<text x="{lx + 30}" y="{leg_y}" fill="#e2e8f0" font-family="sans-serif" font-size="11">{html.escape(label)}</text>')
             leg_y += 20
+
+    # Place v* threshold label cleanly in the right margin (never overlaps curves)
+    thresh_y = max(leg_y + 12, sy(0.5))
+    elems.append(f'<line x1="{lx}" y1="{thresh_y - 4:.1f}" x2="{lx + 24}" y2="{thresh_y - 4:.1f}" stroke="#fbbf24" stroke-width="1.6" stroke-dasharray="6,4"/>')
+    elems.append(f'<text x="{lx + 30}" y="{thresh_y:.1f}" fill="#fbbf24" font-family="sans-serif" font-size="11">M_lr/M = 0.5 (v*)</text>')
+    if has_bands:
+        elems.append(f'<text x="{lx}" y="{thresh_y + 22:.1f}" fill="#94a3b8" font-family="sans-serif" font-size="10">Shaded bands / whiskers: ±1σ across seeds</text>')
 
     elems.append("</svg>\n")
     out_path.write_text("\n".join(elems), encoding="utf-8")
@@ -130,7 +164,7 @@ def _write_phase_map_svg(
 ) -> None:
     n_panels = max(1, len(f_pairs))
     panel_w = 340
-    panel_h = 260
+    panel_h = max(120, 65 * len(b_vals))
     gap = 48
     pad_l, pad_r, pad_t, pad_b = 64, 28, 60, 88
     w = pad_l + n_panels * panel_w + (n_panels - 1) * gap + pad_r
@@ -163,7 +197,7 @@ def _write_phase_map_svg(
                     "catastrophic_disruption": "CD",
                 }.get(outcome, "?")
                 elems.append(f'<text x="{x + (cw - 2) / 2:.1f}" y="{y + (ch - 2) / 2 + 4:.1f}" fill="#f8fafc" font-family="sans-serif" font-size="11" font-weight="bold" text-anchor="middle">{html.escape(short)}</text>')
-            elems.append(f'<text x="{px + vi * cw + (cw - 2) / 2:.1f}" y="{pad_t + panel_h + 18}" fill="#cbd5e1" font-family="sans-serif" font-size="11" text-anchor="middle">{v:.1f}</text>')
+            elems.append(f'<text x="{px + vi * cw + (cw - 2) / 2:.1f}" y="{pad_t + panel_h + 18}" fill="#cbd5e1" font-family="sans-serif" font-size="10" text-anchor="middle">{v:.2g}</text>')
 
         elems.append(f'<text x="{px + panel_w / 2:.1f}" y="{pad_t + panel_h + 36}" fill="#cbd5e1" font-family="sans-serif" font-size="12" text-anchor="middle">v_imp</text>')
         if pi == 0:
@@ -172,13 +206,12 @@ def _write_phase_map_svg(
                 elems.append(f'<text x="{px - 8}" y="{y:.1f}" fill="#cbd5e1" font-family="sans-serif" font-size="11" text-anchor="end">{b:.2f}</text>')
             elems.append(f'<text x="18" y="{pad_t + panel_h / 2:.1f}" fill="#cbd5e1" font-family="sans-serif" font-size="12" text-anchor="middle" transform="rotate(-90 18 {pad_t + panel_h / 2:.1f})">impact_b</text>')
 
-    # Legend bar
     ly = h - 22
     lx = pad_l
     for name, col in OUTCOME_COLORS.items():
         elems.append(f'<rect x="{lx}" y="{ly - 11}" width="14" height="14" rx="2" fill="{col}"/>')
         elems.append(f'<text x="{lx + 20}" y="{ly}" fill="#e2e8f0" font-family="sans-serif" font-size="11">{name}</text>')
-        lx += 165 if "catastrophic" in name else 135
+        lx += 170 if "catastrophic" in name else 135
 
     elems.append("</svg>\n")
     out_path.write_text("\n".join(elems), encoding="utf-8")
@@ -204,20 +237,29 @@ def main() -> int:
     v_vals = sorted({float(r["v_imp"]) for r in raw_rows})
     b_vals = sorted({float(r["impact_b"]) for r in raw_rows})
     f_pairs = sorted({(float(r["mu_s"]), float(r["mu_r"])) for r in raw_rows})
+    seeds = sorted({int(r["seed"]) for r in raw_rows})
 
     grouped_mlr: Dict[Tuple[float, float, float, float], List[float]] = defaultdict(list)
+    grouped_per_seed: Dict[Tuple[float, float, float, int], List[Tuple[float, float]]] = defaultdict(list)
     grouped_outcomes: Dict[Tuple[float, float, float, float], List[str]] = defaultdict(list)
+
     for r in raw_rows:
         b = float(r["impact_b"])
         mu_s = float(r["mu_s"])
         mu_r = float(r["mu_r"])
         v = float(r["v_imp"])
-        grouped_mlr[(b, mu_s, mu_r, v)].append(float(r["m_lr_frac"]))
+        s = int(r["seed"])
+        m = float(r["m_lr_frac"])
+        grouped_mlr[(b, mu_s, mu_r, v)].append(m)
+        grouped_per_seed[(b, mu_s, mu_r, s)].append((v, m))
         grouped_outcomes[(mu_s, mu_r, v, b)].append(r["outcome"])
 
+    curve_stats: Dict[Tuple[float, float, float], List[Tuple[float, float, float, int]]] = defaultdict(list)
     curve_means: Dict[Tuple[float, float, float], List[Tuple[float, float]]] = defaultdict(list)
     for (b, mu_s, mu_r, v), vals in grouped_mlr.items():
-        curve_means[(b, mu_s, mu_r)].append((v, sum(vals) / len(vals)))
+        mean_m, std_m = _mean_std(vals)
+        curve_stats[(b, mu_s, mu_r)].append((v, mean_m, std_m, len(vals)))
+        curve_means[(b, mu_s, mu_r)].append((v, mean_m))
 
     mode_outcomes: Dict[Tuple[float, float, float, float], str] = {}
     for k, outs in grouped_outcomes.items():
@@ -226,25 +268,46 @@ def main() -> int:
     v_star_table: List[Dict[str, Any]] = []
     v_star_map: Dict[Tuple[float, float, float], Optional[float]] = {}
 
-    print("rubble-bench Phase 5b - Disruption Boundary Analysis (M_lr/M_tot = 0.5)")
-    print(f"Source: {csv_path}")
-    print("=" * 84)
+    print("rubble-bench Phase 5c - Disruption Boundary Analysis (M_lr/M_tot = 0.5)")
+    print(f"Source: {csv_path}  (seeds={seeds})")
+    print("=" * 92)
 
     for b in b_vals:
         for (mu_s, mu_r) in f_pairs:
             pts = curve_means.get((b, mu_s, mu_r), [])
-            vs = _interpolate_v_star(pts, threshold=0.5)
-            v_star_map[(b, mu_s, mu_r)] = vs
-            vs_str = f"{vs:.3f}" if vs is not None else "not crossed"
+            vs_mean_curve = _interpolate_v_star(pts, threshold=0.5)
+            per_seed_vs: List[Dict[str, Any]] = []
+            valid_vs: List[float] = []
+            for s in seeds:
+                spts = grouped_per_seed.get((b, mu_s, mu_r, s), [])
+                if spts:
+                    sv = _interpolate_v_star(spts, threshold=0.5)
+                    per_seed_vs.append({"seed": s, "v_star": sv})
+                    if sv is not None:
+                        valid_vs.append(sv)
+
+            vs_seed_mean, vs_seed_std = _mean_std(valid_vs) if valid_vs else (None, None)
+            v_star_map[(b, mu_s, mu_r)] = vs_mean_curve
+
             min_m = min((m for _, m in pts), default=1.0)
             max_m = max((m for _, m in pts), default=1.0)
-            print(f"b={b:.2f}  mu=({mu_s:.2f}, {mu_r:.2f})  |  v* = {vs_str:<12s} (M_lr range {min_m:.2f}..{max_m:.2f})")
+            if vs_seed_mean is not None and len(valid_vs) >= 2:
+                vs_str = f"{vs_seed_mean:.3f} ± {vs_seed_std:.3f} (n={len(valid_vs)})"
+            elif vs_mean_curve is not None:
+                vs_str = f"{vs_mean_curve:.3f}"
+            else:
+                vs_str = "not crossed"
+
+            print(f"b={b:.2f}  mu=({mu_s:.2f}, {mu_r:.2f})  |  v* = {vs_str:<24s} (M_lr {min_m:.2f}..{max_m:.2f})")
             v_star_table.append(
                 {
                     "impact_b": b,
                     "mu_s": mu_s,
                     "mu_r": mu_r,
-                    "v_star": vs,
+                    "v_star_mean_curve": vs_mean_curve,
+                    "v_star_seed_mean": vs_seed_mean,
+                    "v_star_seed_std": vs_seed_std,
+                    "v_star_per_seed": per_seed_vs,
                     "mlr_min": min_m,
                     "mlr_max": max_m,
                 }
@@ -252,27 +315,29 @@ def main() -> int:
 
     friction_shifts: List[Dict[str, Any]] = []
     if len(f_pairs) >= 2:
-        f0 = f_pairs[0]
-        f1 = f_pairs[1]
-        print("-" * 84)
+        f0, f1 = f_pairs[0], f_pairs[1]
+        print("-" * 92)
         for b in b_vals:
             v0 = v_star_map.get((b, f0[0], f0[1]))
             v1 = v_star_map.get((b, f1[0], f1[1]))
             if v0 is not None and v1 is not None:
                 dv = v1 - v0
                 print(f"Friction shift at b={b:.2f}: delta_v* = {dv:+.3f} ({v0:.3f} -> {v1:.3f})")
-                friction_shifts.append({"impact_b": b, "v_star_frictionless": v0, "v_star_frictional": v1, "delta_v_star": dv})
+                friction_shifts.append(
+                    {"impact_b": b, "v_star_frictionless": v0, "v_star_frictional": v1, "delta_v_star": dv}
+                )
             else:
                 print(f"Friction shift at b={b:.2f}: boundary not crossed in both series")
 
     mlr_svg = out_dir / "plot_mlr_vs_v.svg"
     phase_svg = out_dir / "plot_phase_map.svg"
-    _write_mlr_svg(mlr_svg, curve_means, v_vals, b_vals, f_pairs)
+    _write_mlr_svg(mlr_svg, curve_stats, v_vals, b_vals, f_pairs)
     _write_phase_map_svg(phase_svg, mode_outcomes, v_vals, b_vals, f_pairs)
 
     summary = {
         "source_csv": csv_path.name,
         "row_count": len(raw_rows),
+        "seeds": seeds,
         "v_imp_values": v_vals,
         "b_values": b_vals,
         "friction_pairs": [list(p) for p in f_pairs],
@@ -283,7 +348,7 @@ def main() -> int:
     summary_path = out_dir / "boundary_summary.json"
     summary_path.write_text(json.dumps(summary, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")
 
-    print("=" * 84)
+    print("=" * 92)
     print(f"Wrote {summary_path.name}, {mlr_svg.name}, {phase_svg.name} -> {out_dir}")
     return 0
 

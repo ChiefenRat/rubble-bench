@@ -54,3 +54,15 @@
   - `b=0.70`: both `2.000` (merger to 2-body hit-and-run floor, not shattering)
 - **Caveat:** `N=24` with 2 seeds (`1337`, `2026`) shows single-seed flips near the boundary; Phase 5c should scale `N` and seed count to test whether the `b=0.50` friction dip persists.
 - **Reproduce:** `C:\MathematicalTheoremSolver\math_lab\.venv\Scripts\python.exe -m python_ref.rubble_sweep --mode boundary`
+
+## F-007 (2026-12-28) — 5-Seed Oblique Check (Phase 5c) & N=48 Scaling Note
+- **Version:** v0.8.0 (`rust_release` engine)
+- **N=24 Sweep ID:** `rubble_oblique_check_n24_20261228T055100Z` (80 rows, 1.47s, `|dL_tot| <= 8.4e-16`)
+  - `b=0.50` frictionless: `v* = 2.550 +/- 0.209 (n=5)`
+  - `b=0.50` frictional: `v* = 2.675 +/- 0.274 (n=5)`
+  - Mean-curve shift: `delta_v* = +0.257 (2.643 -> 2.900)`
+  - **Correction to F-006:** The earlier `n=2` `delta_v* = -0.250` dip at `b=0.50` was coarse-grid / small-seed noise. With 5 seeds, friction stabilizes on average with overlapping +/-1 sigma bands across `v=2.50..3.50`.
+- **N=48 Sweep ID:** `rubble_oblique_check_n48_20261228T055141Z` (`sha256=962e20cfd8ea...`, 80 rows, 1.71s, `|dL_tot| <= 1.3e-15`)
+  - Outcomes: `catastrophic_disruption=68`, `partial_disruption=7`, `hit_and_run=3`, `merger=2`
+  - Friction still increased `M_lr` across every seed at `v=2.00`, but unrescaled `N=48` piles disrupted far earlier than `N=24`, indicating `v_imp` and cohesion need `v_esc` normalization before cross-`N` comparison.
+- **Reproduce:** `C:\MathematicalTheoremSolver\math_lab\.venv\Scripts\python.exe -m python_ref.rubble_sweep --mode oblique-check --engine rust_release`

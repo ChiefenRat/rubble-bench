@@ -217,7 +217,7 @@ def main() -> int:
     fixtures = list(FIXTURE_ORDER) if args.fixture == "all" else [args.fixture]
 
     t0 = time.perf_counter()
-    print("rubble-bench v0.7.0 - Phase 5b Cross-Language Parity Harness")
+    print("rubble-bench v0.8.0 - Phase 5c Cross-Language Parity Harness")
     print("=" * 98)
     n_pass = n_fail = n_skip = 0
 
@@ -308,9 +308,9 @@ def main() -> int:
     print("=" * 98)
     print(f"Summary: {n_pass} PASS, {n_fail} FAIL, {n_skip} SKIP  ({elapsed:.2f}s)")
     if n_fail == 0:
-        print("Phase 5a parity check PASSED (all runnable checks within tolerance).")
+        print("Phase 5c parity check PASSED (all runnable checks within tolerance).")
         return 0
-    print("Phase 5a parity check FAILED.")
+    print("Phase 5c parity check FAILED.")
     return 1
 
 

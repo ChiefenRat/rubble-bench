@@ -1,10 +1,12 @@
-//! CLI runner for `rubble_bench_core` (v0.6.0 — Phase 5a).
+//! CLI runner for `rubble_bench_core` (v0.8.0 — Phase 5c).
 
 use std::env;
 use std::path::PathBuf;
 use std::process;
 
-use rubble_bench_core::contact::{build_rubble_pair, run_ssdem_verlet_f64, ContactParams};
+use rubble_bench_core::contact::{
+    build_rubble_pair, run_ssdem_verlet_f64, total_angular_momentum_with_spin_f64, ContactParams,
+};
 use rubble_bench_core::snapshot::{to_json_f32, to_json_f64, write_json_file};
 use rubble_bench_core::{
     build_fixture_f64, cast_to_f32, compute_conserved_f32, compute_conserved_f64,
@@ -21,6 +23,7 @@ struct CliArgs {
     emit_snapshot: Option<PathBuf>,
     emit_series: Option<PathBuf>,
     emit_every: u64,
+    n_per_pile: usize,
     k_n: f64,
     e_n: f64,
     c_adh: f64,
@@ -38,6 +41,13 @@ fn next_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, Stri
     Ok(args[*i].clone())
 }
 
+fn vec_diff_norm(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    let dz = a[2] - b[2];
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
 fn parse_args(args: &[String]) -> Result<CliArgs, String> {
     let mut fixture_name = String::from("kepler_e0");
     let mut precision = String::from("fp64");
@@ -48,6 +58,7 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
     let mut emit_snapshot: Option<PathBuf> = None;
     let mut emit_series: Option<PathBuf> = None;
     let mut emit_every: u64 = 10;
+    let mut n_per_pile: usize = 12;
     let mut k_n: f64 = 200.0;
     let mut e_n: f64 = 0.5;
     let mut c_adh: f64 = 0.05;
@@ -83,6 +94,15 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
             "--seed" => {
                 let v = next_value(args, &mut i, "--seed")?;
                 seed = Some(v.parse::<u64>().map_err(|_| format!("Invalid --seed '{}'", v))?);
+            }
+            "--n-per-pile" => {
+                let v = next_value(args, &mut i, "--n-per-pile")?;
+                n_per_pile = v
+                    .parse::<usize>()
+                    .map_err(|_| format!("Invalid --n-per-pile '{}'", v))?;
+                if n_per_pile == 0 {
+                    return Err(String::from("--n-per-pile must be >= 1"));
+                }
             }
             "--emit-snapshot" => {
                 emit_snapshot = Some(PathBuf::from(next_value(args, &mut i, "--emit-snapshot")?));
@@ -146,6 +166,7 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
         emit_snapshot,
         emit_series,
         emit_every,
+        n_per_pile,
         k_n,
         e_n,
         c_adh,
@@ -157,11 +178,12 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
 }
 
 fn print_usage() {
-    println!("rubble_bench_core v0.7.0");
+    println!("rubble_bench_core v0.8.0");
     println!("Usage:");
     println!("  rubble_bench_core [--fixture kepler_e0|kepler_e05|fig8|plummer16|rubble_pair]");
     println!("                    [--precision fp64|fp32]");
     println!("                    [--steps <N>] [--dt <DT>] [--eps <EPS>] [--seed <S>]");
+    println!("                    [--n-per-pile <N>]");
     println!("                    [--emit-snapshot <path>] [--emit-series <dir> --emit-every <K>]");
     println!("                    [--k-n <K> --e-n <E> --c-adh <C> --mu-s <MU_S> --mu-r <MU_R>]");
     println!("                    [--v-imp <V> --impact-b <B>]");
@@ -177,7 +199,19 @@ fn run() -> Result<(), String> {
         let eps = cli.eps.unwrap_or(0.04);
         let seed = cli.seed.unwrap_or(1337);
 
-        let mut st = build_rubble_pair(seed, cli.v_imp, cli.impact_b, 12, 0.12, dt, eps);
+        let mut st = build_rubble_pair(
+            seed,
+            cli.v_imp,
+            cli.impact_b,
+            cli.n_per_pile,
+            0.12,
+            dt,
+            eps,
+        );
+        let w0 = vec![[0.0_f64; 3]; st.positions.len()];
+        let (e0, p0, _) = compute_conserved_f64(&st);
+        let l0_tot = total_angular_momentum_with_spin_f64(&st, &w0);
+
         let params = ContactParams {
             k_n: cli.k_n,
             e_n: cli.e_n,
@@ -193,16 +227,24 @@ fn run() -> Result<(), String> {
             &mut st,
             steps,
             &params,
-            None,
+            Some(&w0),
             cli.emit_series.as_deref(),
             cli.emit_every,
         )?;
+        let (e1, p1, _) = compute_conserved_f64(&st);
+        let l1_tot = total_angular_momentum_with_spin_f64(&st, &summary.omega);
+        let e_mech = e1.total + summary.e_spring_final + summary.e_spin_final;
+        let e_bal = ((e_mech + summary.e_diss) - e0.total).abs() / e0.total.abs().max(1e-30);
+        let dp = vec_diff_norm(p1, p0);
+        let dl_tot = vec_diff_norm(l1_tot, l0_tot);
+
         if let Some(out_path) = cli.emit_snapshot {
             let json = to_json_f64(&st)?;
             write_json_file(&out_path, &json)?;
         }
         println!(
-            "{{\"fixture\":\"rubble_pair\",\"steps\":{},\"dt\":{:.17e},\"seed\":{},\"v_imp\":{:.6},\"impact_b\":{:.6},\"mu_s\":{:.6},\"mu_r\":{:.6},\"n_contacts_peak\":{},\"e_diss\":{:.17e},\"e_spin\":{:.17e},\"max_omega\":{:.17e}}}",
+            "{{\"fixture\":\"rubble_pair\",\"n_per_pile\":{},\"steps\":{},\"dt\":{:.17e},\"seed\":{},\"v_imp\":{:.6},\"impact_b\":{:.6},\"mu_s\":{:.6},\"mu_r\":{:.6},\"n_contacts_peak\":{},\"e_diss\":{:.17e},\"e_spin\":{:.17e},\"max_omega\":{:.17e},\"energy_balance_rel\":{:.17e},\"dP\":{:.17e},\"dL_tot\":{:.17e}}}",
+            cli.n_per_pile,
             steps,
             dt,
             seed,
@@ -213,7 +255,10 @@ fn run() -> Result<(), String> {
             summary.n_contacts_peak,
             summary.e_diss,
             summary.e_spin_final,
-            summary.max_omega
+            summary.max_omega,
+            e_bal,
+            dp,
+            dl_tot
         );
         return Ok(());
     }
