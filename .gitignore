@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# Rust build artifacts
+rust_core/target/
+target/
+Cargo.lock
+
+# Benchmark outputs & freeze-frame dumps (35 GB active cap)
+runs/*
+!runs/.gitkeep
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

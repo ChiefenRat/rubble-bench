@@ -1,0 +1,8 @@
+[package]
+name = "rubble_bench_core"
+version = "0.1.0"
+edition = "2021"
+description = "Headless fp64/fp32 Velocity-Verlet N-body reference core for rubble-bench (zero external dependencies)"
+license = "MIT"
+
+[dependencies]
