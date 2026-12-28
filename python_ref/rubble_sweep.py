@@ -1,15 +1,19 @@
-"""Two-cluster rubble-pile collision sweep driver for rubble-bench Phase 5c (v0.8.0).
+"""Two-cluster rubble-pile collision sweep driver for rubble-bench Phase 5d (v0.8.1).
 
 Supports:
-  - --mode quick          : Fast frictionless vs. frictional check (8 rows)
-  - --mode full           : Multi-seed granular grid (96 rows)
-  - --mode boundary-quick : Fast disruption-boundary smoke check (16 rows)
-  - --mode boundary       : Full phase-boundary sweep v_imp=1.5..5.0 x b=0..0.70 (128 rows)
-  - --mode oblique-quick  : Fast b=0.50 multi-seed smoke check (16 rows)
-  - --mode oblique-check  : Focused high-res b=0.50 test, v=2.0..4.0 x 5 seeds (80 rows)
+  - --mode quick             : Fast frictionless vs. frictional check (8 rows)
+  - --mode full              : Multi-seed granular grid (96 rows)
+  - --mode boundary-quick    : Fast disruption-boundary smoke check (16 rows)
+  - --mode boundary          : Full phase-boundary sweep v_imp=1.5..5.0 x b=0..0.70 (128 rows)
+  - --mode oblique-quick     : Fast b=0.50 multi-seed smoke check (16 rows)
+  - --mode oblique-check     : Focused high-res b=0.50 test, v=2.0..4.0 x 5 seeds (80 rows)
+  - --mode convergence-quick : Fast N=24,48 cross-N convergence check at matched v/v_esc (16 rows)
+  - --mode convergence       : Cross-N convergence sweep N=24,48,96 at v/v_esc=0.8..2.2 (144 rows)
 
-CLI scaling options:
-  - --n-per-pile <N>                         (default: 12 -> N=24 total)
+CLI scaling & normalization options:
+  - --n-per-pile <N>                         (default: 12 -> N=24 total; ignored in convergence modes)
+  - --scale-pile none|volume|shell-area      (default: shell-area for convergence*, none for legacy)
+  - --v-unit code|vesc                       (default: vesc for convergence*, code for legacy)
   - --seeds 1337,2026,42,7,99                (comma-separated override)
   - --engine python_ref_ssdem_fp64|rust_release
 """
@@ -37,7 +41,11 @@ from .contact import (
     ContactParams,
     build_rubble_pair,
     classify_collision_outcome,
+    pile_geometry_metrics,
     run_ssdem_verlet,
+    scaled_contact_params,
+    scaled_particle_radius,
+    specific_impact_energy,
     total_angular_momentum_with_spin,
     total_mechanical_energy,
 )
@@ -48,14 +56,25 @@ CSV_COLUMNS = (
     "sweep_id",
     "engine",
     "n_per_pile",
+    "n_total",
+    "scale_pile",
+    "particle_radius",
     "seed",
     "v_imp",
+    "r_pile",
+    "v_esc",
+    "v_imp_over_vesc",
+    "q_r",
     "impact_b",
     "e_n",
     "k_n",
+    "k_n_eff",
     "c_adh",
+    "c_adh_eff",
     "mu_s",
     "mu_r",
+    "init_overlaps",
+    "e_spring0",
     "dt",
     "steps",
     "outcome",
@@ -136,12 +155,13 @@ def _run_case_rust(
     rust_bin: Path,
     tmp_dir: Path,
     n_per_pile: int,
+    particle_radius: float,
     seed: int,
     v_imp: float,
     b: float,
     e_n: float,
-    k_n: float,
-    c_adh: float,
+    k_n_eff: float,
+    c_adh_eff: float,
     mu_s: float,
     mu_r: float,
     dt_use: float,
@@ -152,12 +172,13 @@ def _run_case_rust(
         str(rust_bin),
         "--fixture", "rubble_pair",
         "--n-per-pile", str(n_per_pile),
+        "--particle-radius", repr(particle_radius),
         "--seed", str(seed),
         "--v-imp", repr(v_imp),
         "--impact-b", repr(b),
         "--e-n", repr(e_n),
-        "--k-n", repr(k_n),
-        "--c-adh", repr(c_adh),
+        "--k-n", repr(k_n_eff),
+        "--c-adh", repr(c_adh_eff),
         "--mu-s", repr(mu_s),
         "--mu-r", repr(mu_r),
         "--dt", repr(dt_use),
@@ -176,6 +197,12 @@ def _run_case_rust(
     final_state = snapshot_dict_to_state(load_snapshot(snap_path))
     cls = classify_collision_outcome(final_state)
     return {
+        "r_pile": float(summary["r_pile"]),
+        "v_esc": float(summary["v_esc"]),
+        "v_imp_over_vesc": float(summary["v_imp_over_vesc"]),
+        "q_r": float(summary["q_r"]),
+        "init_overlaps": int(summary["init_overlaps"]),
+        "e_spring0": float(summary["e_spring0"]),
         "outcome": str(cls["outcome"]),
         "m_lr_frac": float(cls["m_lr_frac"]),
         "m_slr_frac": float(cls["m_slr_frac"]),
@@ -193,21 +220,22 @@ def _run_case_rust(
 
 def _run_case_python(
     n_per_pile: int,
+    particle_radius: float,
     seed: int,
     v_imp: float,
     b: float,
     e_n: float,
-    k_n: float,
-    c_adh: float,
+    k_n_eff: float,
+    c_adh_eff: float,
     mu_s: float,
     mu_r: float,
     dt_use: float,
     steps_use: int,
 ) -> Dict[str, Any]:
     params = ContactParams(
-        k_n=k_n,
+        k_n=k_n_eff,
         e_n=e_n,
-        c_adh=c_adh,
+        c_adh=c_adh_eff,
         mu_s=mu_s,
         mu_r=mu_r,
         use_gravity=True,
@@ -217,10 +245,15 @@ def _run_case_python(
         v_imp=v_imp,
         impact_b=b,
         n_per_cluster=n_per_pile,
-        particle_radius=0.12,
+        particle_radius=particle_radius,
         dt=dt_use,
         eps=0.04,
     )
+    geom = pile_geometry_metrics(st0, n_per_pile, k_n=k_n_eff)
+    r_pile = 0.5 * (float(geom["r_pile1"]) + float(geom["r_pile2"]))
+    v_esc = float(geom["v_esc"])
+    q_r = specific_impact_energy(v_imp, float(geom["m_pile1"]), float(geom["m_pile2"]))
+
     w0 = np.zeros_like(st0.positions, dtype=np.float64)
     _, p0, _ = compute_conserved(st0)
     l0_tot = total_angular_momentum_with_spin(st0, w0)
@@ -250,6 +283,12 @@ def _run_case_python(
     dl_tot = _vec_diff_norm(l1_tot, l0_tot)
     cls = classify_collision_outcome(res.state)
     return {
+        "r_pile": r_pile,
+        "v_esc": v_esc,
+        "v_imp_over_vesc": v_imp / max(v_esc, 1e-12),
+        "q_r": q_r,
+        "init_overlaps": int(geom["init_overlaps"]),
+        "e_spring0": float(geom["e_spring0"]),
         "outcome": str(cls["outcome"]),
         "m_lr_frac": float(cls["m_lr_frac"]),
         "m_slr_frac": float(cls["m_slr_frac"]),
@@ -266,13 +305,34 @@ def _run_case_python(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="rubble-bench Phase 5c two-cluster collision sweep")
+    parser = argparse.ArgumentParser(description="rubble-bench Phase 5d two-cluster collision sweep")
     parser.add_argument(
         "--mode",
-        choices=["quick", "full", "boundary-quick", "boundary", "oblique-quick", "oblique-check"],
+        choices=[
+            "quick",
+            "full",
+            "boundary-quick",
+            "boundary",
+            "oblique-quick",
+            "oblique-check",
+            "convergence-quick",
+            "convergence",
+        ],
         default="quick",
     )
     parser.add_argument("--n-per-pile", type=int, default=12, help="Particles per rubble pile (default: 12 -> N=24)")
+    parser.add_argument(
+        "--scale-pile",
+        choices=["none", "volume", "shell-area"],
+        default=None,
+        help="Resolution scaling for r_p, k_n, and c_adh (default: shell-area for convergence*, none otherwise)",
+    )
+    parser.add_argument(
+        "--v-unit",
+        choices=["code", "vesc"],
+        default=None,
+        help="Velocity units (default: vesc for convergence*, code otherwise)",
+    )
     parser.add_argument("--seeds", type=str, default=None, help="Comma-separated seed list (e.g. 1337,2026,42,7,99)")
     parser.add_argument(
         "--engine",
@@ -296,47 +356,73 @@ def main() -> int:
         else None
     )
 
+    is_conv = args.mode in ("convergence", "convergence-quick")
+    scale_pile = args.scale_pile if args.scale_pile is not None else ("shell-area" if is_conv else "none")
+    v_unit = args.v_unit if args.v_unit is not None else ("vesc" if is_conv else "code")
+
     if args.mode == "quick":
-        v_imp_values = [0.6, 1.4]
+        n_per_pile_list = [args.n_per_pile]
+        v_list = [0.6, 1.4]
         b_values = [0.0, 0.45]
         e_n_values = [0.5]
         friction_pairs = override_friction or [(0.0, 0.0), (0.5, 0.05)]
         default_seeds = [1337]
         base_dt, t_end, k_n, c_adh = 0.0025, 1.5, 200.0, 0.05
     elif args.mode == "full":
-        v_imp_values = [0.4, 0.9, 1.5, 2.2]
+        n_per_pile_list = [args.n_per_pile]
+        v_list = [0.4, 0.9, 1.5, 2.2]
         b_values = [0.0, 0.25, 0.5]
         e_n_values = [0.4, 0.7]
         friction_pairs = override_friction or [(0.0, 0.0), (0.5, 0.05)]
         default_seeds = [1337, 2026]
         base_dt, t_end, k_n, c_adh = 0.002, 1.6, 250.0, 0.05
     elif args.mode == "boundary-quick":
-        v_imp_values = [1.5, 2.5, 3.5, 5.0]
+        n_per_pile_list = [args.n_per_pile]
+        v_list = [1.5, 2.5, 3.5, 5.0]
         b_values = [0.0, 0.50]
         e_n_values = [0.5]
         friction_pairs = override_friction or [(0.0, 0.0), (0.5, 0.05)]
         default_seeds = [1337]
         base_dt, t_end, k_n, c_adh = 0.0025, 1.5, 200.0, 0.05
     elif args.mode == "boundary":
-        v_imp_values = [1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0]
+        n_per_pile_list = [args.n_per_pile]
+        v_list = [1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0]
         b_values = [0.0, 0.25, 0.50, 0.70]
         e_n_values = [0.5]
         friction_pairs = override_friction or [(0.0, 0.0), (0.5, 0.05)]
         default_seeds = [1337, 2026]
         base_dt, t_end, k_n, c_adh = 0.0025, 1.5, 200.0, 0.05
     elif args.mode == "oblique-quick":
-        v_imp_values = [2.0, 2.5, 3.0, 3.5]
+        n_per_pile_list = [args.n_per_pile]
+        v_list = [2.0, 2.5, 3.0, 3.5]
         b_values = [0.50]
         e_n_values = [0.5]
         friction_pairs = override_friction or [(0.0, 0.0), (0.5, 0.05)]
         default_seeds = [1337, 2026]
         base_dt, t_end, k_n, c_adh = 0.0025, 1.5, 200.0, 0.05
-    else:  # oblique-check
-        v_imp_values = [2.0, 2.25, 2.5, 2.75, 3.0, 3.25, 3.5, 4.0]
+    elif args.mode == "oblique-check":
+        n_per_pile_list = [args.n_per_pile]
+        v_list = [2.0, 2.25, 2.5, 2.75, 3.0, 3.25, 3.5, 4.0]
         b_values = [0.50]
         e_n_values = [0.5]
         friction_pairs = override_friction or [(0.0, 0.0), (0.5, 0.05)]
         default_seeds = [1337, 2026, 42, 7, 99]
+        base_dt, t_end, k_n, c_adh = 0.0025, 1.5, 200.0, 0.05
+    elif args.mode == "convergence-quick":
+        n_per_pile_list = [12, 24]
+        v_list = [1.0, 1.4, 1.8, 2.2]
+        b_values = [0.50]
+        e_n_values = [0.5]
+        friction_pairs = override_friction or [(0.0, 0.0), (0.5, 0.05)]
+        default_seeds = [1337]
+        base_dt, t_end, k_n, c_adh = 0.0025, 1.5, 200.0, 0.05
+    else:  # convergence
+        n_per_pile_list = [12, 24, 48]
+        v_list = [0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2]
+        b_values = [0.50]
+        e_n_values = [0.5]
+        friction_pairs = override_friction or [(0.0, 0.0), (0.5, 0.05)]
+        default_seeds = [1337, 2026, 42]
         base_dt, t_end, k_n, c_adh = 0.0025, 1.5, 200.0, 0.05
 
     seeds = _parse_seeds(args.seeds, default_seeds)
@@ -349,14 +435,20 @@ def main() -> int:
             engine = "python_ref_ssdem_fp64"
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    sweep_id = args.sweep_id or f"rubble_{args.mode.replace('-', '_')}_n{2 * args.n_per_pile}_{stamp}"
+    if args.sweep_id:
+        sweep_id = args.sweep_id
+    elif is_conv:
+        sweep_id = f"rubble_{args.mode.replace('-', '_')}_{scale_pile}_{stamp}"
+    else:
+        sweep_id = f"rubble_{args.mode.replace('-', '_')}_n{2 * args.n_per_pile}_{stamp}"
     out_dir = repo_root / "runs" / "rubble_sweeps" / sweep_id
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"rubble-bench v{__version__} - Phase 5c Rubble-Pile Sweep ({args.mode})")
+    n_totals = [2 * np_val for np_val in n_per_pile_list]
+    print(f"rubble-bench v{__version__} - Phase 5d Rubble-Pile Sweep ({args.mode})")
     print(f"Sweep ID : {sweep_id}")
-    print(f"Engine   : {engine} | N={2 * args.n_per_pile} ({args.n_per_pile}+{args.n_per_pile}) | seeds={seeds}")
-    print("=" * 114)
+    print(f"Engine   : {engine} | N={n_totals} | scale={scale_pile} | v_unit={v_unit} | seeds={seeds}")
+    print("=" * 124)
 
     t_start = time.perf_counter()
     rows: List[Dict[str, Any]] = []
@@ -364,45 +456,69 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
-        for seed in seeds:
-            for (mu_s, mu_r) in friction_pairs:
-                for e_n in e_n_values:
-                    for v_imp in v_imp_values:
-                        dt_use, steps_use = _select_dt_and_steps(v_imp, base_dt, t_end)
-                        for b in b_values:
-                            if engine == "rust_release" and rust_bin is not None:
-                                res = _run_case_rust(
-                                    rust_bin, tmp_dir, args.n_per_pile, seed, v_imp, b, e_n, k_n, c_adh, mu_s, mu_r, dt_use, steps_use
-                                )
-                            else:
-                                res = _run_case_python(
-                                    args.n_per_pile, seed, v_imp, b, e_n, k_n, c_adh, mu_s, mu_r, dt_use, steps_use
-                                )
+        for n_per_pile in n_per_pile_list:
+            r_p = scaled_particle_radius(n_per_pile, base_radius=0.12, scale_pile=scale_pile)
+            k_n_eff, c_adh_eff = scaled_contact_params(k_n, c_adh, n_per_pile, scale_pile=scale_pile)
+            for seed in seeds:
+                # Compute exact v_esc for this (n_per_pile, seed, scale_pile) geometry
+                probe = build_rubble_pair(
+                    seed=seed,
+                    v_imp=0.0,
+                    impact_b=b_values[0],
+                    n_per_cluster=n_per_pile,
+                    particle_radius=r_p,
+                    dt=base_dt,
+                    eps=0.04,
+                )
+                probe_geom = pile_geometry_metrics(probe, n_per_pile, k_n=k_n_eff)
+                v_esc_ref = float(probe_geom["v_esc"])
 
-                            outcome = res["outcome"]
-                            outcome_counts[outcome] = outcome_counts.get(outcome, 0) + 1
-                            row = {
-                                "sweep_id": sweep_id,
-                                "engine": engine,
-                                "n_per_pile": args.n_per_pile,
-                                "seed": seed,
-                                "v_imp": v_imp,
-                                "impact_b": b,
-                                "e_n": e_n,
-                                "k_n": k_n,
-                                "c_adh": c_adh,
-                                "mu_s": mu_s,
-                                "mu_r": mu_r,
-                                "dt": dt_use,
-                                "steps": steps_use,
-                                **res,
-                            }
-                            rows.append(row)
-                            print(
-                                f"[{outcome:<23s}] s={seed:<4d} v={v_imp:.2f} b={b:.2f} mu=({mu_s:.2f},{mu_r:.2f}) dt={dt_use:.4f} | "
-                                f"M_lr={row['m_lr_frac']:.2f} M_slr={row['m_slr_frac']:.2f} frags={row['n_fragments']:2d} "
-                                f"E_diss={row['e_diss']:.2e} dL_tot={row['dL_tot']:.1e}"
-                            )
+                for (mu_s, mu_r) in friction_pairs:
+                    for e_n in e_n_values:
+                        for v_val in v_list:
+                            v_imp = v_val * v_esc_ref if v_unit == "vesc" else v_val
+                            dt_use, steps_use = _select_dt_and_steps(v_imp, base_dt, t_end)
+                            for b in b_values:
+                                if engine == "rust_release" and rust_bin is not None:
+                                    res = _run_case_rust(
+                                        rust_bin, tmp_dir, n_per_pile, r_p, seed, v_imp, b, e_n,
+                                        k_n_eff, c_adh_eff, mu_s, mu_r, dt_use, steps_use,
+                                    )
+                                else:
+                                    res = _run_case_python(
+                                        n_per_pile, r_p, seed, v_imp, b, e_n,
+                                        k_n_eff, c_adh_eff, mu_s, mu_r, dt_use, steps_use,
+                                    )
+
+                                outcome = res["outcome"]
+                                outcome_counts[outcome] = outcome_counts.get(outcome, 0) + 1
+                                row = {
+                                    "sweep_id": sweep_id,
+                                    "engine": engine,
+                                    "n_per_pile": n_per_pile,
+                                    "n_total": 2 * n_per_pile,
+                                    "scale_pile": scale_pile,
+                                    "particle_radius": r_p,
+                                    "seed": seed,
+                                    "v_imp": v_imp,
+                                    "impact_b": b,
+                                    "e_n": e_n,
+                                    "k_n": k_n,
+                                    "k_n_eff": k_n_eff,
+                                    "c_adh": c_adh,
+                                    "c_adh_eff": c_adh_eff,
+                                    "mu_s": mu_s,
+                                    "mu_r": mu_r,
+                                    "dt": dt_use,
+                                    "steps": steps_use,
+                                    **res,
+                                }
+                                rows.append(row)
+                                print(
+                                    f"[{outcome:<23s}] N={2*n_per_pile:<2d} s={seed:<4d} v/ve={row['v_imp_over_vesc']:.2f} "
+                                    f"b={b:.2f} mu=({mu_s:.2f},{mu_r:.2f}) ov0={row['init_overlaps']:<2d} | "
+                                    f"M_lr={row['m_lr_frac']:.2f} Q_R={row['q_r']:.2f} dL_tot={row['dL_tot']:.1e}"
+                                )
 
     csv_path = out_dir / "results.csv"
     with csv_path.open("w", newline="", encoding="utf-8") as f:
@@ -412,6 +528,15 @@ def main() -> int:
             writer.writerow(
                 {
                     **{k: r[k] for k in CSV_COLUMNS},
+                    "particle_radius": f"{r['particle_radius']:.6f}",
+                    "v_imp": f"{r['v_imp']:.6f}",
+                    "r_pile": f"{r['r_pile']:.6f}",
+                    "v_esc": f"{r['v_esc']:.6f}",
+                    "v_imp_over_vesc": f"{r['v_imp_over_vesc']:.6f}",
+                    "q_r": f"{r['q_r']:.6f}",
+                    "k_n_eff": f"{r['k_n_eff']:.6f}",
+                    "c_adh_eff": f"{r['c_adh_eff']:.6f}",
+                    "e_spring0": f"{r['e_spring0']:.6e}",
                     "m_lr_frac": f"{r['m_lr_frac']:.6f}",
                     "m_slr_frac": f"{r['m_slr_frac']:.6f}",
                     "e_diss": f"{r['e_diss']:.12e}",
@@ -428,21 +553,21 @@ def main() -> int:
     total_sec = time.perf_counter() - t_start
 
     report_lines = [
-        f"# rubble-bench Phase 5c Rubble-Pile Report — `{sweep_id}`",
+        f"# rubble-bench Phase 5d Rubble-Pile Report — `{sweep_id}`",
         "",
         f"- **Mode:** `{args.mode}` (`{len(rows)}` runs in `{total_sec:.2f}s`)",
-        f"- **Engine:** `{engine}` | **N:** `{2 * args.n_per_pile}` ({args.n_per_pile}+{args.n_per_pile})",
+        f"- **Engine:** `{engine}` | **N:** `{n_totals}` | **Scale:** `{scale_pile}` | **v_unit:** `{v_unit}`",
         f"- **Seeds:** `{seeds}`",
         f"- **Outcome counts:** `{outcome_counts}`",
         "",
-        "| Seed | `v_imp` | `b` | `mu_s` | `mu_r` | `dt` | Outcome | `M_lr/M` | `M_slr/M` | Frags | `E_diss` | `E_spin` | `dL_tot` |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| N | Seed | `v/v_esc` | `v_imp` | `Q_R` | `r_p` | `ov0` | Outcome | `M_lr/M` | Frags | `dL_tot` |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for r in rows:
         report_lines.append(
-            f"| {r['seed']} | {r['v_imp']:.2f} | {r['impact_b']:.2f} | {r['mu_s']:.2f} | {r['mu_r']:.2f} | {r['dt']:.4f} | {r['outcome']} "
-            f"| {r['m_lr_frac']:.2f} | {r['m_slr_frac']:.2f} | {r['n_fragments']} | {r['e_diss']:.2e} "
-            f"| {r['spin_energy_final']:.2e} | {r['dL_tot']:.1e} |"
+            f"| {r['n_total']} | {r['seed']} | {r['v_imp_over_vesc']:.2f} | {r['v_imp']:.2f} | {r['q_r']:.2f} "
+            f"| {r['particle_radius']:.4f} | {r['init_overlaps']} | {r['outcome']} "
+            f"| {r['m_lr_frac']:.2f} | {r['n_fragments']} | {r['dL_tot']:.1e} |"
         )
     (out_dir / "report.md").write_text("\n".join(report_lines) + "\n", encoding="utf-8")
 
@@ -452,7 +577,9 @@ def main() -> int:
         "sweep_id": sweep_id,
         "mode": args.mode,
         "engine": engine,
-        "n_per_pile": args.n_per_pile,
+        "n_per_pile_list": n_per_pile_list,
+        "scale_pile": scale_pile,
+        "v_unit": v_unit,
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "elapsed_seconds": round(total_sec, 4),
         "git_commit": _get_git_commit(repo_root),
@@ -462,7 +589,8 @@ def main() -> int:
             "numpy": str(np.__version__),
         },
         "parameters": {
-            "v_imp_values": v_imp_values,
+            "v_list": v_list,
+            "v_unit": v_unit,
             "b_values": b_values,
             "e_n_values": e_n_values,
             "friction_pairs": friction_pairs,
@@ -471,8 +599,8 @@ def main() -> int:
             "anti_tunnel_dt": 0.0015,
             "anti_tunnel_v_threshold": 3.0,
             "t_end": t_end,
-            "k_n": k_n,
-            "c_adh": c_adh,
+            "k_n_base": k_n,
+            "c_adh_base": c_adh,
         },
         "outcome_counts": outcome_counts,
         "row_count": len(rows),
@@ -481,7 +609,7 @@ def main() -> int:
     }
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")
 
-    print("=" * 114)
+    print("=" * 124)
     print(f"Wrote {len(rows)} rows in {total_sec:.2f}s -> {out_dir}")
     print(f"  results.csv   (sha256={csv_sha[:12]}...)")
     print(f"  outcome_counts: {outcome_counts}")

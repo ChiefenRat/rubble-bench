@@ -577,3 +577,100 @@ def total_mechanical_energy(
     if use_gravity:
         return float(energy["kinetic"] + e_spin + energy["potential"] + e_spring)
     return float(energy["kinetic"] + e_spin + e_spring)
+
+
+def scaled_particle_radius(
+    n_per_cluster: int,
+    base_radius: float = 0.12,
+    scale_pile: str = "shell-area",
+    ref_n_per_cluster: int = 12,
+) -> float:
+    """Return resolution-consistent particle radius for the fixed-shell Fibonacci rubble pile.
+
+    Root cause (diagnosed in v0.8.1): `build_rubble_pair` keeps total mass fixed
+    (`M_pile = 0.5`) and shell radius fixed (`r_shell = 0.34`), but previously kept
+    `particle_radius = 0.12` constant. At `N=48`, that caused 42 initial overlaps
+    (`E_spring0 = 0.7665`, ~2.7x binding energy). At `N=96`, 265 overlaps (`E_spring0 = 86.08`).
+    - `"none"`: legacy constant radius (`0.12`).
+    - `"volume"`: constant solid volume (`0.12 * (12 / n_per_cluster)**(1/3)`).
+    - `"shell-area"`: constant 2D shell covering fraction (`0.12 * sqrt(12 / n_per_cluster)`),
+      keeping `init_overlaps == 0` at N=24, 48, and 96.
+    """
+    n_p = max(1, int(n_per_cluster))
+    ref = float(ref_n_per_cluster)
+    if scale_pile == "none":
+        return float(base_radius)
+    if scale_pile == "volume":
+        return float(base_radius) * ((ref / float(n_p)) ** (1.0 / 3.0))
+    if scale_pile == "shell-area":
+        return float(base_radius) * math.sqrt(ref / float(n_p))
+    raise ValueError(f"Unknown scale_pile mode {scale_pile!r}. Expected none|volume|shell-area")
+
+
+def scaled_contact_params(
+    k_n: float,
+    c_adh: float,
+    n_per_cluster: int,
+    scale_pile: str = "shell-area",
+    ref_n_per_cluster: int = 12,
+) -> Tuple[float, float]:
+    """Scale spring stiffness and tensile cohesion with particle mass (`m_part ~ 1/N`)
+    so `omega_n = sqrt(k_n / m_eff)` and `a_adh = c_adh / m_part` stay resolution-invariant."""
+    if scale_pile == "none":
+        return float(k_n), float(c_adh)
+    factor = float(ref_n_per_cluster) / float(max(1, int(n_per_cluster)))
+    return float(k_n) * factor, float(c_adh) * factor
+
+
+def pile_geometry_metrics(
+    state: State,
+    n_per_cluster: int,
+    k_n: float = 200.0,
+) -> Dict[str, float | int]:
+    """Compute physical pile radii, mutual escape speed `v_esc`, and initial overlap energy."""
+    pos = np.asarray(state.positions, dtype=np.float64)
+    masses = np.asarray(state.masses, dtype=np.float64)
+    radii = np.asarray(state.radii, dtype=np.float64)
+    n_total = pos.shape[0]
+    n_p = int(n_per_cluster)
+
+    m1 = float(np.sum(masses[:n_p]))
+    m2 = float(np.sum(masses[n_p:]))
+    com1 = np.average(pos[:n_p], axis=0, weights=masses[:n_p])
+    com2 = np.average(pos[n_p:], axis=0, weights=masses[n_p:])
+    r1 = float(np.max(np.linalg.norm(pos[:n_p] - com1, axis=1) + radii[:n_p]))
+    r2 = float(np.max(np.linalg.norm(pos[n_p:] - com2, axis=1) + radii[n_p:]))
+    v_esc = math.sqrt(2.0 * (m1 + m2) / max(r1 + r2, 1e-12))
+
+    init_overlaps = 0
+    max_delta = 0.0
+    e_spring0 = 0.0
+    for i in range(n_total):
+        for j in range(i + 1, n_total):
+            d = float(np.linalg.norm(pos[j] - pos[i]))
+            ov = float(radii[i] + radii[j]) - d
+            if ov > 0.0:
+                init_overlaps += 1
+                if ov > max_delta:
+                    max_delta = ov
+                e_spring0 += 0.5 * float(k_n) * ov * ov
+
+    return {
+        "m_pile1": m1,
+        "m_pile2": m2,
+        "r_pile1": r1,
+        "r_pile2": r2,
+        "v_esc": v_esc,
+        "init_overlaps": init_overlaps,
+        "max_delta": max_delta,
+        "e_spring0": e_spring0,
+    }
+
+
+def specific_impact_energy(v_imp: float, m1: float = 0.5, m2: float = 0.5) -> float:
+    """Specific impact energy Q_R = 0.5 * mu * v_imp^2 / (m1 + m2), dimensionless units."""
+    m_tot = m1 + m2
+    if m_tot <= 0.0:
+        return 0.0
+    mu = (m1 * m2) / m_tot
+    return 0.5 * mu * (float(v_imp) ** 2) / m_tot

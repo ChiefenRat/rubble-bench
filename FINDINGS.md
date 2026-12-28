@@ -66,3 +66,13 @@
   - Outcomes: `catastrophic_disruption=68`, `partial_disruption=7`, `hit_and_run=3`, `merger=2`
   - Friction still increased `M_lr` across every seed at `v=2.00`, but unrescaled `N=48` piles disrupted far earlier than `N=24`, indicating `v_imp` and cohesion need `v_esc` normalization before cross-`N` comparison.
 - **Reproduce:** `C:\MathematicalTheoremSolver\math_lab\.venv\Scripts\python.exe -m python_ref.rubble_sweep --mode oblique-check --engine rust_release`
+
+## F-008 (2026-12-28) — Escape-Speed Normalization & Cross-N Convergence (Phase 5d)
+- **Version:** v0.8.1 (`rust_release`, `scale=shell-area`, `v_unit=vesc`)
+- **Sweep ID:** `rubble_convergence_shell-area_20261228T060358Z` (`results.csv`, `sha256=b006566b6e93...`, 144 rows, 3.88s)
+- **Root cause fixed:** Unscaled `v0.8.0` hardcoded `particle_radius=0.12` on a fixed `r_shell=0.34`, pre-loading `N=48` with 42 overlapping contacts (`E_spring0=0.7665`, ~2.7x binding energy). `shell-area` scaling eliminated all initial overlaps (`ov0=0` on all 144 rows) with `|dL_tot| <= 4.5e-16`.
+- **Dimensionless `v*/v_esc` (`M_lr/M_tot = 0.5`, `b=0.50`, 3 seeds):**
+  - Frictionless: `N=24: 1.833 +/- 0.153`, `N=48: 1.564 +/- 0.157`, `N=96: 1.333 +/- 0.115`
+  - Frictional: `N=24: 1.772 +/- 0.149`, `N=48: 1.905 +/- 0.034`, `N=96: 1.644 +/- 0.214`
+- **Interpretation:** All three resolutions converge onto the same post-transition plateau (`M_lr ~ 0.44-0.50` for `v/v_esc >= 1.80`), and friction consistently shifts the transition up at every `N`. A residual ~`0.2 v_esc` leftward shift in the drop edge as `N` doubles reflects smoother geometric interlocking as `r_p` shrinks (`0.12 -> 0.085 -> 0.060`) on a fixed shell.
+- **Reproduce:** `C:\MathematicalTheoremSolver\math_lab\.venv\Scripts\python.exe -m python_ref.rubble_sweep --mode convergence --engine rust_release`

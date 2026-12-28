@@ -571,3 +571,106 @@ pub fn build_rubble_pair(
         integrator: String::from("velocity_verlet_ssdem"),
     }
 }
+
+
+/// Initial pile geometry, mutual escape speed, and overlap diagnostics (Phase 5d).
+#[derive(Clone, Debug)]
+pub struct PileGeometry {
+    pub m_pile1: f64,
+    pub m_pile2: f64,
+    pub r_pile1: f64,
+    pub r_pile2: f64,
+    pub v_esc: f64,
+    pub init_overlaps: usize,
+    pub max_delta: f64,
+    pub e_spring0: f64,
+}
+
+pub fn pile_geometry_metrics_f64(state: &State64, n_per_cluster: usize, k_n: f64) -> PileGeometry {
+    let n_total = state.positions.len();
+    let n_p = n_per_cluster.min(n_total);
+
+    let mut m1 = 0.0_f64;
+    let mut com1 = [0.0_f64; 3];
+    for i in 0..n_p {
+        let m = state.masses[i];
+        m1 += m;
+        for c in 0..3 {
+            com1[c] += m * state.positions[i][c];
+        }
+    }
+    if m1 > 0.0 {
+        for c in 0..3 {
+            com1[c] /= m1;
+        }
+    }
+
+    let mut m2 = 0.0_f64;
+    let mut com2 = [0.0_f64; 3];
+    for i in n_p..n_total {
+        let m = state.masses[i];
+        m2 += m;
+        for c in 0..3 {
+            com2[c] += m * state.positions[i][c];
+        }
+    }
+    if m2 > 0.0 {
+        for c in 0..3 {
+            com2[c] /= m2;
+        }
+    }
+
+    let mut r1 = 0.0_f64;
+    for i in 0..n_p {
+        let dx = state.positions[i][0] - com1[0];
+        let dy = state.positions[i][1] - com1[1];
+        let dz = state.positions[i][2] - com1[2];
+        let rr = (dx * dx + dy * dy + dz * dz).sqrt() + state.radii[i];
+        if rr > r1 {
+            r1 = rr;
+        }
+    }
+    let mut r2 = 0.0_f64;
+    for i in n_p..n_total {
+        let dx = state.positions[i][0] - com2[0];
+        let dy = state.positions[i][1] - com2[1];
+        let dz = state.positions[i][2] - com2[2];
+        let rr = (dx * dx + dy * dy + dz * dz).sqrt() + state.radii[i];
+        if rr > r2 {
+            r2 = rr;
+        }
+    }
+
+    let v_esc = (2.0_f64 * (m1 + m2) / (r1 + r2).max(1e-12)).sqrt();
+
+    let mut init_overlaps = 0usize;
+    let mut max_delta = 0.0_f64;
+    let mut e_spring0 = 0.0_f64;
+    for i in 0..n_total {
+        for j in (i + 1)..n_total {
+            let dx = state.positions[j][0] - state.positions[i][0];
+            let dy = state.positions[j][1] - state.positions[i][1];
+            let dz = state.positions[j][2] - state.positions[i][2];
+            let d = (dx * dx + dy * dy + dz * dz).sqrt();
+            let ov = (state.radii[i] + state.radii[j]) - d;
+            if ov > 0.0 {
+                init_overlaps += 1;
+                if ov > max_delta {
+                    max_delta = ov;
+                }
+                e_spring0 += 0.5 * k_n * ov * ov;
+            }
+        }
+    }
+
+    PileGeometry {
+        m_pile1: m1,
+        m_pile2: m2,
+        r_pile1: r1,
+        r_pile2: r2,
+        v_esc,
+        init_overlaps,
+        max_delta,
+        e_spring0,
+    }
+}

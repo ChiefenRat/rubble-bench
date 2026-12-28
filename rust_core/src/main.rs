@@ -1,11 +1,12 @@
-//! CLI runner for `rubble_bench_core` (v0.8.0 — Phase 5c).
+//! CLI runner for `rubble_bench_core` (v0.8.1 — Phase 5d).
 
 use std::env;
 use std::path::PathBuf;
 use std::process;
 
 use rubble_bench_core::contact::{
-    build_rubble_pair, run_ssdem_verlet_f64, total_angular_momentum_with_spin_f64, ContactParams,
+    build_rubble_pair, pile_geometry_metrics_f64, run_ssdem_verlet_f64,
+    total_angular_momentum_with_spin_f64, ContactParams,
 };
 use rubble_bench_core::snapshot::{to_json_f32, to_json_f64, write_json_file};
 use rubble_bench_core::{
@@ -24,6 +25,7 @@ struct CliArgs {
     emit_series: Option<PathBuf>,
     emit_every: u64,
     n_per_pile: usize,
+    particle_radius: f64,
     k_n: f64,
     e_n: f64,
     c_adh: f64,
@@ -59,6 +61,7 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
     let mut emit_series: Option<PathBuf> = None;
     let mut emit_every: u64 = 10;
     let mut n_per_pile: usize = 12;
+    let mut particle_radius: f64 = 0.12;
     let mut k_n: f64 = 200.0;
     let mut e_n: f64 = 0.5;
     let mut c_adh: f64 = 0.05;
@@ -102,6 +105,15 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
                     .map_err(|_| format!("Invalid --n-per-pile '{}'", v))?;
                 if n_per_pile == 0 {
                     return Err(String::from("--n-per-pile must be >= 1"));
+                }
+            }
+            "--particle-radius" => {
+                let v = next_value(args, &mut i, "--particle-radius")?;
+                particle_radius = v
+                    .parse::<f64>()
+                    .map_err(|_| format!("Invalid --particle-radius '{}'", v))?;
+                if particle_radius <= 0.0 {
+                    return Err(String::from("--particle-radius must be > 0"));
                 }
             }
             "--emit-snapshot" => {
@@ -167,6 +179,7 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
         emit_series,
         emit_every,
         n_per_pile,
+        particle_radius,
         k_n,
         e_n,
         c_adh,
@@ -178,12 +191,12 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
 }
 
 fn print_usage() {
-    println!("rubble_bench_core v0.8.0");
+    println!("rubble_bench_core v0.8.1");
     println!("Usage:");
     println!("  rubble_bench_core [--fixture kepler_e0|kepler_e05|fig8|plummer16|rubble_pair]");
     println!("                    [--precision fp64|fp32]");
     println!("                    [--steps <N>] [--dt <DT>] [--eps <EPS>] [--seed <S>]");
-    println!("                    [--n-per-pile <N>]");
+    println!("                    [--n-per-pile <N>] [--particle-radius <R>]");
     println!("                    [--emit-snapshot <path>] [--emit-series <dir> --emit-every <K>]");
     println!("                    [--k-n <K> --e-n <E> --c-adh <C> --mu-s <MU_S> --mu-r <MU_R>]");
     println!("                    [--v-imp <V> --impact-b <B>]");
@@ -204,10 +217,16 @@ fn run() -> Result<(), String> {
             cli.v_imp,
             cli.impact_b,
             cli.n_per_pile,
-            0.12,
+            cli.particle_radius,
             dt,
             eps,
         );
+        let geom = pile_geometry_metrics_f64(&st, cli.n_per_pile, cli.k_n);
+        let r_pile = 0.5 * (geom.r_pile1 + geom.r_pile2);
+        let v_imp_over_vesc = cli.v_imp / geom.v_esc.max(1e-12);
+        let m_tot = geom.m_pile1 + geom.m_pile2;
+        let mu_red = if m_tot > 0.0 { (geom.m_pile1 * geom.m_pile2) / m_tot } else { 0.0 };
+        let q_r = if m_tot > 0.0 { 0.5 * mu_red * cli.v_imp * cli.v_imp / m_tot } else { 0.0 };
         let w0 = vec![[0.0_f64; 3]; st.positions.len()];
         let (e0, p0, _) = compute_conserved_f64(&st);
         let l0_tot = total_angular_momentum_with_spin_f64(&st, &w0);
@@ -243,8 +262,15 @@ fn run() -> Result<(), String> {
             write_json_file(&out_path, &json)?;
         }
         println!(
-            "{{\"fixture\":\"rubble_pair\",\"n_per_pile\":{},\"steps\":{},\"dt\":{:.17e},\"seed\":{},\"v_imp\":{:.6},\"impact_b\":{:.6},\"mu_s\":{:.6},\"mu_r\":{:.6},\"n_contacts_peak\":{},\"e_diss\":{:.17e},\"e_spin\":{:.17e},\"max_omega\":{:.17e},\"energy_balance_rel\":{:.17e},\"dP\":{:.17e},\"dL_tot\":{:.17e}}}",
+            "{{\"fixture\":\"rubble_pair\",\"n_per_pile\":{},\"particle_radius\":{:.12e},\"r_pile\":{:.12e},\"v_esc\":{:.12e},\"v_imp_over_vesc\":{:.12e},\"q_r\":{:.12e},\"init_overlaps\":{},\"e_spring0\":{:.12e},\"steps\":{},\"dt\":{:.17e},\"seed\":{},\"v_imp\":{:.6},\"impact_b\":{:.6},\"mu_s\":{:.6},\"mu_r\":{:.6},\"n_contacts_peak\":{},\"e_diss\":{:.17e},\"e_spin\":{:.17e},\"max_omega\":{:.17e},\"energy_balance_rel\":{:.17e},\"dP\":{:.17e},\"dL_tot\":{:.17e}}}",
             cli.n_per_pile,
+            cli.particle_radius,
+            r_pile,
+            geom.v_esc,
+            v_imp_over_vesc,
+            q_r,
+            geom.init_overlaps,
+            geom.e_spring0,
             steps,
             dt,
             seed,
