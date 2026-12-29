@@ -40,3 +40,28 @@ These entries record the verified overnight `v3.0.2` Windows runs (`3,076,624` t
   - Verified **real ejecta** (`m_ej_frac > 0.01`, `fragments >= 2`) peaks at **`beta = 1.313–1.334`**, tightly clustered at `v_imp = 4.13–4.56`, `b = 0.26–0.32`, `mu_s = 0.40–0.64` (across `c_adh = 0.0015..0.147`).
 - **`v3.0.3` Reporting Upgrade:**
   - `python_ref/explore_report.py` now classifies `m_ej > 0.01, fragments >= 2` separately from `m_ej == 0, fragments == 1` elastic rebounds and emits a dedicated **Top 10 Verified Real-Ejecta Candidates** table in `DISCOVERY_REPORT.md`.
+
+## `F-009` (v3.0.3 Confirmation) — High-`mu_s` Instability Eliminated; Real Friction Stabilizes Tidal Stripping
+
+- **Run:** `C:\rubble-bench\runs\explore_roche_breakup_1798476878` (`DONE`, `212.5 MB` CSV, `v3.0.3` with `contact_forces_clamped_f64` + `dt = 0.0025` for `mu_s > 0.60`)
+- **Scale & Conservation:** `1,008,952` verified runs (`Stage 1 = 48`, `Stage 2 = 1,008,904`) in `6,912.90s` (`146.0 runs/s`), **`0 SUSPECT_NUMERICAL`**, **`0 SUSPECT_FRICTION_INSTABILITY`**, `max |dP| = 5.93e-15`, `max |dL_tot| = 1.22e-14`.
+- **Distribution:** `mass_loss` min `0.000` | p50 `0.443` | p90 `0.608` | max `0.861` (`795,186 / 1,008,952` = **`78.8%`** disrupting).
+- **Verified Physical Effects (reversing the `v3.0.2` explicit damping artifact):**
+  - **Sliding friction (`mu_s < 0.3` vs `> 0.6`):** mean `mass_loss` `0.371` vs `0.323` (**`delta = -0.049`**) — confirming the `v3.0.2` `mu_s >= 0.7` shattering spike (`max_omega` up to `201.46`) was an explicit damping overshoot artifact and that resolved friction slightly *stabilizes* tidal stripping.
+  - **Cohesion (`c_adh < 0.008` vs `> 0.015`):** mean `mass_loss` `0.437` vs `0.007` (**`delta = -0.429`**).
+  - **Initial spin (retrograde `<-0.15` vs prograde `>+0.15`):** mean `mass_loss` `0.234` vs `0.430` (**`delta = +0.196`**).
+- **Transition Cliff:** Top 10 verified candidates all sit cleanly on the 50/50 disruption cliff (`mass_loss = 0.506`, `M_lr = 0.494`, `score = 2.217`, `17–23` fragments; replays in `replays/top_1`..`top_3`).
+- **Dataset:** `roche_breakup_v3_0_3_1009k.parquet` (`Zstd`-compressed).
+
+## `F-010` (v3.0.3 Confirmation) — `ejecta_beta` Real-Ejecta Peak vs. Elastic Rebound
+
+- **Run:** `C:\rubble-bench\runs\explore_ejecta_beta_1798506418` (`DONE`, `v3.0.3` with `contact_forces_clamped_f64` and `SUSPECT_FRICTION_INSTABILITY` guard)
+- **Scale & Conservation:** `1,400,122` verified runs (`Stage 1 = 48`, `Stage 2 = 1,400,074`) in `6,912.78s` (`202.5 runs/s`), **`0 SUSPECT_NUMERICAL`**, **`0 SUSPECT_FRICTION_INSTABILITY`**, `max |dP| = 1.45e-15`, `max |dL_tot| = 1.76e-15`.
+- **Distribution:** `beta` min `0.141` | p50 `0.589` | p90 `0.983` | max `1.398` (pure elastic rebound; `176,170` = `12.6%`).
+- **Real Ejecta (`m_ej > 0.01`, `fragments >= 2`):** `1,223,952 / 1,400,122` (**`87.4%`**), with `104,402` (**`7.5%`**) achieving `beta > 1.0`.
+  - **Real-ejecta peak:** **`beta = 1.348`** (`v_imp = 4.49`, `b = 0.28`, `mu_s = 0.87`, `c_adh = 0.085`, `m_ej = 0.011`, `2` fragments, `|dL_tot| = 1.0e-16`).
+  - **Top 10 cluster:** `v_imp = 3.94–5.11`, `b = 0.26–0.32`, `mu_s = 0.59–0.90` (all `m_ej = 0.011`, `2` fragments).
+  - **Heavy shattering regime (`mu_s = 0.01`, `m_ej = 0.506`, `35–41` fragments):** drops `beta` to `0.23–0.40`.
+  - **Cohesion (`c_adh < 0.04` vs `> 0.10`):** mean `beta` `0.607` vs `0.831`.
+- **Dataset:** `ejecta_beta_v3_0_3_1400k.parquet` (`Zstd`-compressed).
+
