@@ -116,3 +116,31 @@ Cohesion cross-check (`seed = 1001`, `spin0 = 1.40`, `mu_r = 0.005`, `t_end = 3.
 - **High-`mu_s` -> higher `mass_loss` shift (`+0.227` at `1.40`, `+0.180` at `1.42`):** **NOT confirmed as robust physics (timestep-sensitive / cliff-artifact candidate).** In the exact `fp64` replica at `c_adh = 0.030`, `mu_s = 0.80` does *not* systematically exceed `mu_s = 0.15` across seeds 1001/2002/3003. In the `seed = 1001` cohesion sweep, `dt = 0.006` produced positive `high - low` deltas on all four `c_adh` values (`+0.036` to `+0.369`), whereas tightening `4x` to `dt = 0.0015` reversed or flattened three of four (`-0.137`, `-0.084`, `+0.048`, `-0.004`). Total dissipation `e_diss` also shifted slightly downward with smaller `dt` (`~0.093 -> ~0.083`), while individual-grain peak spin `max_omega` remained consistently higher for `mu_s = 0.80` (`2.51..2.94` vs `2.03..2.29`, bounded and conservative).
 - **Recommended follow-up:** Before treating any friction-induced destabilization in `spin_breakup` as physical, run a tighter `dt = 0.0015` targeted sweep across `1.36..1.46 omega_c` with uniform (non-adaptive) Stage-1 sampling to eliminate both timestep sensitivity and Stage-2 clustering skew.
 
+
+## F-011 (Update — Resolved in `v3.3.0`): Sub-Stepped `spin_breakup` Confirms Friction Stabilizes Breakup
+
+- **Run:** `explore_spin_breakup_1798524117` (Windows 11, Intel i9-13900F, 24 threads, Rust `1.101.0`, `SpatialGrid` `AUTO_GRID_CROSSOVER_N = 100`, contact-aware sub-stepping `substeps = 4` / `dt_eff = 0.0015` on contact)
+- **Dataset:** `86,004` verified runs (`Stage 1 = 48`, `Stage 2 = 85,956`) in `3458.77s` (`24.9 runs/s`), `0 SUSPECT_NUMERICAL`, `0 SUSPECT_FRICTION_INSTABILITY`
+- **Conservation:** `max |dP| = 9.40e-16`, `max |dL_tot| = 1.59e-14`
+- **Distribution (`mass_loss`):** min `0.000` | p50 `0.651` | p90 `0.940` | max `0.980` (`75,655 / 86,004` = `88.0%` shedding)
+- **Cohesion (`c_adh < 0.02` vs `> 0.05`):** mean `0.599` vs `0.542` (**`delta = -0.057`**)
+- **Friction (`mu_s < 0.3` vs `> 0.6`):** mean `0.598` vs `0.560` (**`delta = -0.038`**)
+- **Cliff center:** clean 50/50 transition at `spin0 = 1.41–1.42` (`mass_loss = 0.502`, `23–26` fragments, `score = 2.222`).
+
+**Resolution:** The apparent `+0.164` high-`mu_s` destabilization seen in `v3.2.0` (`dt = 0.006`) was a timestep artifact as flagged by the `F-011` `dt`-convergence audit. With contact-aware sub-stepping (`dt_eff = 0.0015` whenever `n_contacts > 0`), higher sliding friction *stabilizes* rotational breakup (`-0.038`), quantitatively consistent with `roche_breakup` (`delta = -0.049` in `v3.0.3`).
+
+## F-012 — High-Resolution `ejecta_beta_hires` (`N = 250` FCC on `SpatialGrid`): Multi-Grain Plumes & Deep Shattering
+
+- **Run:** `explore_ejecta_beta_hires_1798527576` (Windows 11, Intel i9-13900F, 24 threads, Rust `1.101.0`, `SpatialGrid` broad-phase, `N = 249` FCC target + 1 compact impactor = `N = 250`, 1 grain ≈ `0.0040` mass)
+- **Dataset:** `108,104` verified runs (`Stage 1 = 48`, `Stage 2 = 108,056`) in `3458.43s` (`31.3 runs/s`), `0 SUSPECT_NUMERICAL`, `0 SUSPECT_FRICTION_INSTABILITY`
+- **Conservation:** `max |dP| = 1.11e-15`, `max |dL_tot| = 7.36e-16`
+- **Distribution (`beta`):** min `0.356` | p50 `0.770` | p90 `0.902` | max `1.323` (pure elastic rebound; `8,834` = `8.2%`)
+- **Active real ejecta (`m_ej > 0.004`, `frags >= 2`):** `99,270 / 108,104` (**`91.8%`**), with `3,817` (`3.5%`) exceeding `beta > 1.0`.
+- **Quantization floor broken (multi-grain real-ejecta peaks):**
+  - `beta = 1.191` (`3` frags, `m_ej = 0.008`, `v_imp = 6.32`, `mu_s = 0.86`)
+  - `beta = 1.182` (`5` frags, `m_ej = 0.016`, `v_imp = 6.46`, `mu_s = 0.75`)
+  - `beta = 1.177` (`4` frags, `m_ej = 0.012`)
+  - Single-grain peak: `beta = 1.233` (`v_imp = 1.39`, `b = 0.40`)
+- **Deep shattering regime (`mu_s = 0.00`):** up to **`87` fragments** (`m_ej = 0.414`, `beta = 0.504`, `score = 1.189`).
+- **Cohesion (`c_adh < 0.04` vs `> 0.10`):** mean `beta` **`0.716` vs `0.923` (`delta = +0.207`)**.
+

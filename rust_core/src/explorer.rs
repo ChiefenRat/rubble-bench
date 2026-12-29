@@ -1,4 +1,4 @@
-//! Autonomous Multi-Core Hypothesis Explorer (`rubble_bench_core` v3.2.0).
+//! Autonomous Multi-Core Hypothesis Explorer (`rubble_bench_core` v3.3.0).
 //!
 //! Zero external crates: uses only `std::thread::scope`, `std::sync::{Mutex, atomic}`,
 //! `std::fs`, `std::io::{BufWriter, Write}`, and `std::time`.
@@ -29,6 +29,7 @@ const SUSPECT_TOL: f64 = 1e-9;
 pub enum Campaign {
     RocheBreakup,
     EjectaBeta,
+    EjectaBetaHires,
     SpinBreakup,
 }
 
@@ -37,6 +38,7 @@ impl Campaign {
         match s {
             "roche_breakup" => Ok(Campaign::RocheBreakup),
             "ejecta_beta" => Ok(Campaign::EjectaBeta),
+            "ejecta_beta_hires" => Ok(Campaign::EjectaBetaHires),
             "spin_breakup" => Ok(Campaign::SpinBreakup),
             _ => Err(format!(
                 "Unknown --explore campaign '{}'. Expected roche_breakup|ejecta_beta|spin_breakup",
@@ -49,6 +51,7 @@ impl Campaign {
         match self {
             Campaign::RocheBreakup => "roche_breakup",
             Campaign::EjectaBeta => "ejecta_beta",
+            Campaign::EjectaBetaHires => "ejecta_beta_hires",
             Campaign::SpinBreakup => "spin_breakup",
         }
     }
@@ -223,8 +226,8 @@ fn total_acc(
     params: &ContactParams,
     clamp_dt: f64,
     grid: &mut SpatialGrid,
-) -> (Vec<[f64; 3]>, Vec<[f64; 3]>, f64, f64) {
-    let (mut acc_c, alpha_c, e_spring, p_diss, _) = if Broadphase::Auto.use_grid(positions.len()) {
+) -> (Vec<[f64; 3]>, Vec<[f64; 3]>, f64, f64, usize) {
+    let (mut acc_c, alpha_c, e_spring, p_diss, n_contacts) = if Broadphase::Auto.use_grid(positions.len()) {
         let pairs = grid.query_pairs(positions, radii);
         contact_forces_pairs_clamped_f64(
             positions, velocities, omega, masses, radii, params, clamp_dt, pairs,
@@ -238,7 +241,7 @@ fn total_acc(
         acc_c[i][1] += acc_g[i][1];
         acc_c[i][2] += acc_g[i][2];
     }
-    (acc_c, alpha_c, e_spring, p_diss)
+    (acc_c, alpha_c, e_spring, p_diss, n_contacts)
 }
 
 fn write_extended_snapshot(
@@ -409,6 +412,50 @@ fn simulate_job(
             };
             (dt_use, 0.04_f64, steps_use, p, m_imp * job.v_imp)
         }
+        Campaign::EjectaBetaHires => {
+            // High-resolution N=249 3D FCC target (1 grain ~ 0.0040 mass, vs 0.0115 legacy) + 1 impactor (N=250 on SpatialGrid)
+            let pts = pack_fcc_sphere(0.52, 0.208);
+            let m_t = 1.0_f64;
+            let mp = m_t / (pts.len() as f64);
+            for pt in pts {
+                let rx = pt[0] + 0.002 * rng.next_signed();
+                let ry = pt[1] + 0.002 * rng.next_signed();
+                let rz = pt[2] + 0.002 * rng.next_signed();
+                masses.push(mp);
+                radii.push(0.072);
+                positions.push([rx, ry, rz]);
+                velocities.push([0.0, 0.0, 0.0]);
+                omega.push([0.0, 0.0, 0.0]);
+            }
+            let m_imp = 0.04_f64;
+            let y_off = job.impact_b * 0.52;
+            masses.push(m_imp);
+            radii.push(0.095);
+            positions.push([-1.05, y_off, 0.0]);
+            velocities.push([job.v_imp, 0.0, 0.0]);
+            omega.push([0.0, 0.0, 0.0]);
+
+            let dt_use = if job.v_imp >= 5.0 {
+                0.0012
+            } else if job.v_imp >= 3.2 {
+                0.0015
+            } else {
+                0.0025
+            };
+            let steps_use = ((1.10_f64) / dt_use).round() as usize;
+            let p = ContactParams {
+                k_n: 80.0,
+                e_n: job.e_n,
+                c_adh: job.c_adh,
+                mu_s: job.mu_s,
+                mu_r: 0.04,
+                gamma_t: 18.0,
+                gamma_r: 1.2,
+                use_gravity: true,
+                repulsive_clamp: false,
+            };
+            (dt_use, 0.04_f64, steps_use, p, m_imp * job.v_imp)
+        }
         Campaign::SpinBreakup => {
             // N=249 near-touching 3D FCC rubble-pile sphere (M=1.0, R=1.0 => omega_c=1.0).
             // Uses SpatialGrid (N >= 100) for contact broad-phase + exact clamped damping.
@@ -457,7 +504,8 @@ fn simulate_job(
     let (_, p0, _) = compute_conserved_f64(&state);
     let l0_tot = total_angular_momentum_with_spin_f64(&state, &omega);
 
-    let (mut acc, mut alpha, mut _e_spring, mut p_diss) = total_acc(
+    let init_clamp_dt = if campaign == Campaign::SpinBreakup { dt * 0.25 } else { dt };
+    let (mut acc, mut alpha, mut _e_spring, mut p_diss, mut n_contacts) = total_acc(
         &state.positions,
         &state.velocities,
         &omega,
@@ -465,11 +513,10 @@ fn simulate_job(
         &state.radii,
         eps,
         &params,
-        dt,
+        init_clamp_dt,
         grid,
     );
     let mut e_diss = 0.0_f64;
-    let half_h = 0.5 * dt;
     let mut v_half = vec![[0.0_f64; 3]; n];
     let mut w_half = vec![[0.0_f64; 3]; n];
 
@@ -481,41 +528,50 @@ fn simulate_job(
     let mut replay_idx = 1usize;
 
     for s in 1..=steps {
-        for i in 0..n {
-            v_half[i][0] = state.velocities[i][0] + half_h * acc[i][0];
-            v_half[i][1] = state.velocities[i][1] + half_h * acc[i][1];
-            v_half[i][2] = state.velocities[i][2] + half_h * acc[i][2];
-            w_half[i][0] = omega[i][0] + half_h * alpha[i][0];
-            w_half[i][1] = omega[i][1] + half_h * alpha[i][1];
-            w_half[i][2] = omega[i][2] + half_h * alpha[i][2];
-            state.positions[i][0] += dt * v_half[i][0];
-            state.positions[i][1] += dt * v_half[i][1];
-            state.positions[i][2] += dt * v_half[i][2];
+        // Contact-aware sub-stepping strictly on SpinBreakup (fixes F-011 dt sensitivity:
+        // runs at converged dt_eff = 0.0015 whenever contacts are active, skipping sub-steps
+        // during contact-free flight). Legacy campaigns always run substeps = 1 for exact parity.
+        let substeps = if campaign == Campaign::SpinBreakup && n_contacts > 0 { 4usize } else { 1usize };
+        let h = dt / (substeps as f64);
+        let half_h = 0.5 * h;
+        for _ in 0..substeps {
+            for i in 0..n {
+                v_half[i][0] = state.velocities[i][0] + half_h * acc[i][0];
+                v_half[i][1] = state.velocities[i][1] + half_h * acc[i][1];
+                v_half[i][2] = state.velocities[i][2] + half_h * acc[i][2];
+                w_half[i][0] = omega[i][0] + half_h * alpha[i][0];
+                w_half[i][1] = omega[i][1] + half_h * alpha[i][1];
+                w_half[i][2] = omega[i][2] + half_h * alpha[i][2];
+                state.positions[i][0] += h * v_half[i][0];
+                state.positions[i][1] += h * v_half[i][1];
+                state.positions[i][2] += h * v_half[i][2];
+            }
+            let (acc_new, alpha_new, e_spring_new, p_diss_new, nc_new) = total_acc(
+                &state.positions,
+                &v_half,
+                &w_half,
+                &state.masses,
+                &state.radii,
+                eps,
+                &params,
+                h,
+                grid,
+            );
+            for i in 0..n {
+                state.velocities[i][0] = v_half[i][0] + half_h * acc_new[i][0];
+                state.velocities[i][1] = v_half[i][1] + half_h * acc_new[i][1];
+                state.velocities[i][2] = v_half[i][2] + half_h * acc_new[i][2];
+                omega[i][0] = w_half[i][0] + half_h * alpha_new[i][0];
+                omega[i][1] = w_half[i][1] + half_h * alpha_new[i][1];
+                omega[i][2] = w_half[i][2] + half_h * alpha_new[i][2];
+            }
+            e_diss += 0.5 * (p_diss + p_diss_new) * h;
+            acc = acc_new;
+            alpha = alpha_new;
+            _e_spring = e_spring_new;
+            p_diss = p_diss_new;
+            n_contacts = nc_new;
         }
-        let (acc_new, alpha_new, e_spring_new, p_diss_new) = total_acc(
-            &state.positions,
-            &v_half,
-            &w_half,
-            &state.masses,
-            &state.radii,
-            eps,
-            &params,
-            dt,
-            grid,
-        );
-        for i in 0..n {
-            state.velocities[i][0] = v_half[i][0] + half_h * acc_new[i][0];
-            state.velocities[i][1] = v_half[i][1] + half_h * acc_new[i][1];
-            state.velocities[i][2] = v_half[i][2] + half_h * acc_new[i][2];
-            omega[i][0] = w_half[i][0] + half_h * alpha_new[i][0];
-            omega[i][1] = w_half[i][1] + half_h * alpha_new[i][1];
-            omega[i][2] = w_half[i][2] + half_h * alpha_new[i][2];
-        }
-        e_diss += 0.5 * (p_diss + p_diss_new) * dt;
-        acc = acc_new;
-        alpha = alpha_new;
-        _e_spring = e_spring_new;
-        p_diss = p_diss_new;
         state.step = s as u64;
         state.time_code = (s as f64) * dt;
 
@@ -561,7 +617,7 @@ fn simulate_job(
     let finite_ok = dp.is_finite() && dl_tot.is_finite() && e_diss.is_finite() && max_w.is_finite();
     let omega_limit = match campaign {
         Campaign::RocheBreakup => 50.0_f64,
-        Campaign::EjectaBeta => 80.0_f64,
+        Campaign::EjectaBeta | Campaign::EjectaBetaHires => 80.0_f64,
         Campaign::SpinBreakup => 50.0_f64,
     };
     let flag = if !finite_ok || dp > SUSPECT_TOL || dl_tot > SUSPECT_TOL {
@@ -594,7 +650,7 @@ fn simulate_job(
                 let score = active_bonus + 0.85 * trans_bonus + frag_bonus;
                 (mlr, mass_loss, dev, mass_loss, frags, score)
             }
-            Campaign::EjectaBeta => {
+            Campaign::EjectaBeta | Campaign::EjectaBetaHires => {
                 let target_n = n - 1;
                 // Compute largest remnant momentum along +x among target particles
                 let mut parent: Vec<usize> = (0..target_n).collect();
@@ -726,7 +782,7 @@ fn build_stage1_jobs(campaign: Campaign, count: usize, base_seed: u64) -> Vec<Jo
                 e_n: 0.45,
                 spin0: -0.50 + 1.00 * h5,        // -0.50 .. +0.50
             },
-            Campaign::EjectaBeta => Job {
+            Campaign::EjectaBeta | Campaign::EjectaBetaHires => Job {
                 stage: 1,
                 run_id: idx + 1,
                 seed,
@@ -775,7 +831,7 @@ fn normalized_dist(campaign: Campaign, a: &RunResult, b: &RunResult) -> f64 {
             let d4 = (a.spin0 - b.spin0) / 1.00;
             (d1 * d1 + d2 * d2 + d3 * d3 + d4 * d4).sqrt()
         }
-        Campaign::EjectaBeta => {
+        Campaign::EjectaBeta | Campaign::EjectaBetaHires => {
             let d1 = (a.v_imp - b.v_imp) / 5.8;
             let d2 = (a.impact_b - b.impact_b) / 0.50;
             let d3 = (a.c_adh - b.c_adh) / 0.15;
@@ -988,7 +1044,7 @@ impl OnlineStats {
                         self.active_extra += 1;
                     }
                 }
-                Campaign::EjectaBeta => {
+                Campaign::EjectaBeta | Campaign::EjectaBetaHires => {
                     if r.m_ej_frac > 0.0 {
                         self.active_primary += 1;
                     }
@@ -1044,7 +1100,7 @@ fn build_stage2_jobs(
                     e_n: 0.45,
                     spin0: (center.spin0 + jitter_scale * 1.00 * rng.next_signed()).clamp(-0.6, 0.6),
                 },
-                Campaign::EjectaBeta => Job {
+                Campaign::EjectaBeta | Campaign::EjectaBetaHires => Job {
                     stage: 2,
                     run_id: next_id,
                     seed: j_seed,
@@ -1100,7 +1156,7 @@ fn build_stage2_jobs(
                 e_n: 0.45,
                 spin0: -0.50 + 1.00 * h5,
             },
-            Campaign::EjectaBeta => Job {
+            Campaign::EjectaBeta | Campaign::EjectaBetaHires => Job {
                 stage: 2,
                 run_id: next_id,
                 seed: j_seed,
@@ -1151,7 +1207,7 @@ fn write_manifest_and_progress(
         0.0
     };
     let manifest = format!(
-        "{{\n  \"version\": \"3.2.0\",\n  \"campaign\": \"{}\",\n  \"status\": \"{}\",\n  \"threads\": {},\n  \"budget_sec\": {:.2},\n  \"elapsed_sec\": {:.2},\n  \"total_runs\": {},\n  \"stage1_runs\": {},\n  \"stage2_runs\": {},\n  \"verified_runs\": {},\n  \"suspect_runs\": {},\n  \"friction_suspect_runs\": {},\n  \"runs_per_sec\": {:.2},\n  \"elite_pool_size\": {},\n  \"max_primary_metric\": {:.6},\n  \"max_dP\": {:.6e},\n  \"max_dL_tot\": {:.6e},\n  \"suspect_tol\": {:.1e},\n  \"top_candidates\": {}\n}}\n",
+        "{{\n  \"version\": \"3.3.0\",\n  \"campaign\": \"{}\",\n  \"status\": \"{}\",\n  \"threads\": {},\n  \"budget_sec\": {:.2},\n  \"elapsed_sec\": {:.2},\n  \"total_runs\": {},\n  \"stage1_runs\": {},\n  \"stage2_runs\": {},\n  \"verified_runs\": {},\n  \"suspect_runs\": {},\n  \"friction_suspect_runs\": {},\n  \"runs_per_sec\": {:.2},\n  \"elite_pool_size\": {},\n  \"max_primary_metric\": {:.6},\n  \"max_dP\": {:.6e},\n  \"max_dL_tot\": {:.6e},\n  \"suspect_tol\": {:.1e},\n  \"top_candidates\": {}\n}}\n",
         campaign.as_str(),
         if is_final { "DONE" } else { "RUNNING" },
         threads,
@@ -1177,10 +1233,10 @@ fn write_manifest_and_progress(
     let v_denom = stats.verified.max(1) as f64;
     let (metric_lbl, active_lbl, extra_lbl) = match campaign {
         Campaign::RocheBreakup | Campaign::SpinBreakup => ("mass_loss", "mass_loss > 0", "fragments > 1"),
-        Campaign::EjectaBeta => ("beta", "m_ej > 0", "beta > 1.0"),
+        Campaign::EjectaBeta | Campaign::EjectaBetaHires => ("beta", "m_ej > 0", "beta > 1.0"),
     };
     let progress_md = format!(
-        "# rubble-bench v3.2.0 Explorer Progress — `{}`\n\n\
+        "# rubble-bench v3.3.0 Explorer Progress — `{}`\n\n\
          - **Status:** `{}`\n\
          - **Elapsed / Budget:** `{:.1}s / {:.1}s`\n\
          - **Total runs:** `{}` (`Stage 1 = {}`, `Stage 2 = {}`)\n\
@@ -1410,7 +1466,7 @@ pub fn run_explorer(
     let use_threads = threads.max(1);
     let use_budget = budget_sec.max(5.0);
     println!(
-        "rubble_bench_core v3.2.0 Autonomous Explorer | campaign='{}' | threads={} | budget={:.1}s | elite_cap={} | out='{}'",
+        "rubble_bench_core v3.3.0 Autonomous Explorer | campaign='{}' | threads={} | budget={:.1}s | elite_cap={} | out='{}'",
         campaign.as_str(),
         use_threads,
         use_budget,
