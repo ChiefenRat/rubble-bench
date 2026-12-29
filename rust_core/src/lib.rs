@@ -1,12 +1,14 @@
 //! Zero-dependency direct N-body Velocity-Verlet kernels (fp64 and fp32)
 //! and deterministic fixtures matched bit-for-bit with `python_ref/`.
 
+pub mod barnes_hut;
 pub mod contact;
 pub mod explorer;
 pub mod live;
 pub mod snapshot;
 pub mod spatial_grid;
 
+pub use barnes_hut::{bench_gravity, gravity_barnes_hut_f64, gravity_exact_f64, BarnesHutTree, GravitySolver};
 pub use spatial_grid::{contact_pairs_brute_f64, contact_pairs_grid_f64, Broadphase, SpatialGrid};
 
 /// Exact 64-bit SplitMix64 PRNG matching `python_ref/fixtures.py`.

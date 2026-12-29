@@ -1,4 +1,4 @@
-//! CLI runner for `rubble_bench_core` (v3.3.0 — Contact Sub-stepping & High-Res Explorer).
+//! CLI runner for `rubble_bench_core` (v3.4.0 — SpatialGrid & Barnes-Hut Octree Capstone).
 
 use std::env;
 use std::path::PathBuf;
@@ -11,6 +11,7 @@ use rubble_bench_core::contact::{
 use rubble_bench_core::explorer::run_explorer;
 use rubble_bench_core::live::run_live_server;
 use rubble_bench_core::snapshot::{to_json_f32, to_json_f64, write_json_file};
+use rubble_bench_core::barnes_hut::bench_gravity;
 use rubble_bench_core::spatial_grid::bench_broadphase;
 use rubble_bench_core::{
     build_fixture_f64, cast_to_f32, compute_conserved_f32, compute_conserved_f64,
@@ -44,6 +45,7 @@ struct CliArgs {
     budget_sec: f64,
     out_dir: Option<PathBuf>,
     bench_broadphase: bool,
+    bench_gravity: bool,
 }
 
 fn next_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
@@ -88,6 +90,7 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
     let mut budget_sec: f64 = 60.0;
     let mut out_dir: Option<PathBuf> = None;
     let mut bench_broadphase: bool = false;
+    let mut bench_gravity: bool = false;
 
     let mut i = 1usize;
     while i < args.len() {
@@ -189,6 +192,9 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
             "--bench-broadphase" | "bench-broadphase" => {
                 bench_broadphase = true;
             }
+            "--bench-gravity" | "bench-gravity" => {
+                bench_gravity = true;
+            }
             "--threads" => {
                 let v = next_value(args, &mut i, "--threads")?;
                 threads = v.parse::<usize>().map_err(|_| format!("Invalid --threads '{}'", v))?;
@@ -241,11 +247,12 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
         budget_sec,
         out_dir,
         bench_broadphase,
+        bench_gravity,
     })
 }
 
 fn print_usage() {
-    println!("rubble_bench_core v3.3.0");
+    println!("rubble_bench_core v3.4.0");
     println!("Usage:");
     println!("  rubble_bench_core [--fixture kepler_e0|kepler_e05|fig8|plummer16|rubble_pair]");
     println!("                    [--precision fp64|fp32]");
@@ -257,6 +264,7 @@ fn print_usage() {
     println!("  rubble_bench_core --live [--port 9009] [--scenario filled_impact|tidal_disruption|accretion_disk|binary_merger] [--seed <S>]");
     println!("  rubble_bench_core --explore roche_breakup|ejecta_beta|ejecta_beta_hires|spin_breakup [--threads <K>] [--budget-sec <S>] [--out-dir <path>] [--seed <S>]");
     println!("  rubble_bench_core --bench-broadphase");
+    println!("  rubble_bench_core --bench-gravity");
 }
 
 fn run() -> Result<(), String> {
@@ -265,6 +273,10 @@ fn run() -> Result<(), String> {
 
     if cli.bench_broadphase {
         bench_broadphase();
+        return Ok(());
+    }
+    if cli.bench_gravity {
+        bench_gravity();
         return Ok(());
     }
 
