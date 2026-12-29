@@ -1,4 +1,4 @@
-﻿//! Autonomous Multi-Core Hypothesis Explorer (`rubble_bench_core` v3.0.3).
+//! Autonomous Multi-Core Hypothesis Explorer (`rubble_bench_core` v3.2.0).
 //!
 //! Zero external crates: uses only `std::thread::scope`, `std::sync::{Mutex, atomic}`,
 //! `std::fs`, `std::io::{BufWriter, Write}`, and `std::time`.
@@ -17,9 +17,10 @@ use std::sync::Mutex;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::contact::{
-    contact_forces_clamped_f64, spin_energy_f64, total_angular_momentum_with_spin_f64, ContactParams,
+    contact_forces_clamped_f64, contact_forces_pairs_clamped_f64, spin_energy_f64, total_angular_momentum_with_spin_f64, ContactParams,
 };
 use crate::snapshot::{to_json_f64, write_json_file};
+use crate::spatial_grid::{Broadphase, SpatialGrid};
 use crate::{compute_accelerations_f64, compute_conserved_f64, SplitMix64, State64};
 
 const SUSPECT_TOL: f64 = 1e-9;
@@ -28,6 +29,7 @@ const SUSPECT_TOL: f64 = 1e-9;
 pub enum Campaign {
     RocheBreakup,
     EjectaBeta,
+    SpinBreakup,
 }
 
 impl Campaign {
@@ -35,8 +37,9 @@ impl Campaign {
         match s {
             "roche_breakup" => Ok(Campaign::RocheBreakup),
             "ejecta_beta" => Ok(Campaign::EjectaBeta),
+            "spin_breakup" => Ok(Campaign::SpinBreakup),
             _ => Err(format!(
-                "Unknown --explore campaign '{}'. Expected roche_breakup|ejecta_beta",
+                "Unknown --explore campaign '{}'. Expected roche_breakup|ejecta_beta|spin_breakup",
                 s
             )),
         }
@@ -46,6 +49,7 @@ impl Campaign {
         match self {
             Campaign::RocheBreakup => "roche_breakup",
             Campaign::EjectaBeta => "ejecta_beta",
+            Campaign::SpinBreakup => "spin_breakup",
         }
     }
 }
@@ -218,9 +222,16 @@ fn total_acc(
     eps: f64,
     params: &ContactParams,
     clamp_dt: f64,
+    grid: &mut SpatialGrid,
 ) -> (Vec<[f64; 3]>, Vec<[f64; 3]>, f64, f64) {
-    let (mut acc_c, alpha_c, e_spring, p_diss, _) =
-        contact_forces_clamped_f64(positions, velocities, omega, masses, radii, params, clamp_dt);
+    let (mut acc_c, alpha_c, e_spring, p_diss, _) = if Broadphase::Auto.use_grid(positions.len()) {
+        let pairs = grid.query_pairs(positions, radii);
+        contact_forces_pairs_clamped_f64(
+            positions, velocities, omega, masses, radii, params, clamp_dt, pairs,
+        )
+    } else {
+        contact_forces_clamped_f64(positions, velocities, omega, masses, radii, params, clamp_dt)
+    };
     let acc_g = compute_accelerations_f64(positions, masses, eps);
     for i in 0..acc_c.len() {
         acc_c[i][0] += acc_g[i][0];
@@ -271,6 +282,7 @@ fn simulate_job(
     campaign: Campaign,
     job: &Job,
     replay_dir: Option<&Path>,
+    grid: &mut SpatialGrid,
 ) -> RunResult {
     let mut rng = SplitMix64::new(job.seed);
     let mut masses: Vec<f64> = Vec::new();
@@ -397,6 +409,36 @@ fn simulate_job(
             };
             (dt_use, 0.04_f64, steps_use, p, m_imp * job.v_imp)
         }
+        Campaign::SpinBreakup => {
+            // N=249 near-touching 3D FCC rubble-pile sphere (M=1.0, R=1.0 => omega_c=1.0).
+            // Uses SpatialGrid (N >= 100) for contact broad-phase + exact clamped damping.
+            let pts = pack_fcc_sphere(1.0, 0.40);
+            let m_tot = 1.0_f64;
+            let mp = m_tot / (pts.len() as f64);
+            let w0 = job.spin0; // units of critical disruption spin omega_c = sqrt(G*M/R^3) = 1.0
+            for pt in pts {
+                let rx = pt[0] + 0.001 * rng.next_signed();
+                let ry = pt[1] + 0.001 * rng.next_signed();
+                let rz = pt[2] + 0.001 * rng.next_signed();
+                masses.push(mp);
+                radii.push(0.138);
+                positions.push([rx, ry, rz]);
+                velocities.push([-w0 * ry, w0 * rx, 0.0]);
+                omega.push([0.0, 0.0, w0]);
+            }
+            let p = ContactParams {
+                k_n: 28.0,
+                e_n: 0.40,
+                c_adh: job.c_adh,
+                mu_s: job.mu_s,
+                mu_r: job.mu_r,
+                gamma_t: 8.0,
+                gamma_r: 0.6,
+                use_gravity: true,
+                repulsive_clamp: false,
+            };
+            (0.006_f64, 0.06_f64, 500usize, p, 0.0_f64)
+        }
     };
 
     let mut state = State64 {
@@ -424,6 +466,7 @@ fn simulate_job(
         eps,
         &params,
         dt,
+        grid,
     );
     let mut e_diss = 0.0_f64;
     let half_h = 0.5 * dt;
@@ -458,6 +501,7 @@ fn simulate_job(
             eps,
             &params,
             dt,
+            grid,
         );
         for i in 0..n {
             state.velocities[i][0] = v_half[i][0] + half_h * acc_new[i][0];
@@ -481,6 +525,24 @@ fn simulate_job(
                 let _ = write_extended_snapshot(&fname, &state, &omega, e_diss);
                 replay_idx += 1;
             }
+        } else if campaign == Campaign::SpinBreakup && s >= 180 && s % 60 == 0 {
+            // Lever #2 safe early-stop: stop early only when body is clearly intact
+            // with zero shedding after settling OR already catastrophically disrupted.
+            let mut max_r2 = 0.0_f64;
+            for p in &state.positions {
+                let r2 = p[0] * p[0] + p[1] * p[1] + p[2] * p[2];
+                if r2 > max_r2 {
+                    max_r2 = r2;
+                }
+            }
+            if max_r2 < 1.25 * 1.25 {
+                break;
+            }
+            let (_, mlr_chk, _) =
+                compute_fragments_subset(&state.positions, &state.masses, &state.radii, 0);
+            if 1.0 - mlr_chk > 0.90 {
+                break;
+            }
         }
     }
 
@@ -500,6 +562,7 @@ fn simulate_job(
     let omega_limit = match campaign {
         Campaign::RocheBreakup => 50.0_f64,
         Campaign::EjectaBeta => 80.0_f64,
+        Campaign::SpinBreakup => 50.0_f64,
     };
     let flag = if !finite_ok || dp > SUSPECT_TOL || dl_tot > SUSPECT_TOL {
         "SUSPECT_NUMERICAL"
@@ -596,6 +659,22 @@ fn simulate_job(
                 let score = 1.8 * beta_pos + ej_bonus + frag_bonus + active_cliff;
                 (mlr, beta, beta_excess, m_ej, frags, score)
             }
+            Campaign::SpinBreakup => {
+                let (frags, mlr, _) =
+                    compute_fragments_subset(&state.positions, &state.masses, &state.radii, 0);
+                let mass_loss = (1.0 - mlr).max(0.0);
+                let fluid_pred = if job.spin0 >= 1.0 { 1.0 } else { 0.0 };
+                let dev = (mass_loss - fluid_pred).abs();
+                let trans_bonus = (1.0 - (mass_loss - 0.5).abs() * 2.0).max(0.0);
+                let active_bonus = if mass_loss > 0.0 {
+                    0.35 + 0.45 * mass_loss
+                } else {
+                    0.0
+                };
+                let frag_bonus = ((frags.saturating_sub(1)) as f64 / 25.0).min(0.8);
+                let score = active_bonus + 0.85 * trans_bonus + frag_bonus;
+                (mlr, mass_loss, dev, mass_loss, frags, score)
+            }
         };
 
     RunResult {
@@ -660,6 +739,19 @@ fn build_stage1_jobs(campaign: Campaign, count: usize, base_seed: u64) -> Vec<Jo
                 e_n: 0.25 + 0.65 * h5,           // 0.25 .. 0.90
                 spin0: 0.0,
             },
+            Campaign::SpinBreakup => Job {
+                stage: 1,
+                run_id: idx + 1,
+                seed,
+                q_over_r_roche: 0.0,
+                v_imp: 0.0,
+                impact_b: 0.0,
+                mu_s: 0.90 * h2,                 // 0.00 .. 0.90
+                mu_r: 0.15 * h3,                 // 0.00 .. 0.15
+                c_adh: 0.080 * h4,               // 0.000 .. 0.080
+                e_n: 0.40,
+                spin0: 0.40 + 1.80 * h1,         // 0.40 .. 2.20 (in units of omega_c)
+            },
         };
         jobs.push(job);
     }
@@ -688,6 +780,13 @@ fn normalized_dist(campaign: Campaign, a: &RunResult, b: &RunResult) -> f64 {
             let d2 = (a.impact_b - b.impact_b) / 0.50;
             let d3 = (a.c_adh - b.c_adh) / 0.15;
             let d4 = (a.mu_s - b.mu_s) / 0.90;
+            (d1 * d1 + d2 * d2 + d3 * d3 + d4 * d4).sqrt()
+        }
+        Campaign::SpinBreakup => {
+            let d1 = (a.spin0 - b.spin0) / 1.80;
+            let d2 = (a.c_adh - b.c_adh) / 0.080;
+            let d3 = (a.mu_s - b.mu_s) / 0.90;
+            let d4 = (a.mu_r - b.mu_r) / 0.15;
             (d1 * d1 + d2 * d2 + d3 * d3 + d4 * d4).sqrt()
         }
     }
@@ -881,7 +980,7 @@ impl OnlineStats {
             }
             self.sum_primary += r.primary_metric;
             match campaign {
-                Campaign::RocheBreakup => {
+                Campaign::RocheBreakup | Campaign::SpinBreakup => {
                     if r.primary_metric > 0.0 {
                         self.active_primary += 1;
                     }
@@ -958,6 +1057,19 @@ fn build_stage2_jobs(
                     e_n: (center.e_n + jitter_scale * 0.65 * rng.next_signed()).clamp(0.2, 0.95),
                     spin0: 0.0,
                 },
+                Campaign::SpinBreakup => Job {
+                    stage: 2,
+                    run_id: next_id,
+                    seed: j_seed,
+                    q_over_r_roche: 0.0,
+                    v_imp: 0.0,
+                    impact_b: 0.0,
+                    mu_s: (center.mu_s + jitter_scale * 0.90 * rng.next_signed()).clamp(0.0, 1.0),
+                    mu_r: (center.mu_r + jitter_scale * 0.15 * rng.next_signed()).clamp(0.0, 0.2),
+                    c_adh: (center.c_adh + jitter_scale * 0.080 * rng.next_signed()).clamp(0.0, 0.12),
+                    e_n: 0.40,
+                    spin0: (center.spin0 + jitter_scale * 1.80 * rng.next_signed()).clamp(0.40, 2.20),
+                },
             };
             jobs.push(job);
             next_id += 1;
@@ -1001,6 +1113,19 @@ fn build_stage2_jobs(
                 e_n: 0.25 + 0.65 * h5,
                 spin0: 0.0,
             },
+            Campaign::SpinBreakup => Job {
+                stage: 2,
+                run_id: next_id,
+                seed: j_seed,
+                q_over_r_roche: 0.0,
+                v_imp: 0.0,
+                impact_b: 0.0,
+                mu_s: 0.90 * h2,
+                mu_r: 0.15 * h3,
+                c_adh: 0.080 * h4,
+                e_n: 0.40,
+                spin0: 0.40 + 1.80 * h1,
+            },
         };
         jobs.push(job);
         next_id += 1;
@@ -1026,7 +1151,7 @@ fn write_manifest_and_progress(
         0.0
     };
     let manifest = format!(
-        "{{\n  \"version\": \"3.0.3\",\n  \"campaign\": \"{}\",\n  \"status\": \"{}\",\n  \"threads\": {},\n  \"budget_sec\": {:.2},\n  \"elapsed_sec\": {:.2},\n  \"total_runs\": {},\n  \"stage1_runs\": {},\n  \"stage2_runs\": {},\n  \"verified_runs\": {},\n  \"suspect_runs\": {},\n  \"friction_suspect_runs\": {},\n  \"runs_per_sec\": {:.2},\n  \"elite_pool_size\": {},\n  \"max_primary_metric\": {:.6},\n  \"max_dP\": {:.6e},\n  \"max_dL_tot\": {:.6e},\n  \"suspect_tol\": {:.1e},\n  \"top_candidates\": {}\n}}\n",
+        "{{\n  \"version\": \"3.2.0\",\n  \"campaign\": \"{}\",\n  \"status\": \"{}\",\n  \"threads\": {},\n  \"budget_sec\": {:.2},\n  \"elapsed_sec\": {:.2},\n  \"total_runs\": {},\n  \"stage1_runs\": {},\n  \"stage2_runs\": {},\n  \"verified_runs\": {},\n  \"suspect_runs\": {},\n  \"friction_suspect_runs\": {},\n  \"runs_per_sec\": {:.2},\n  \"elite_pool_size\": {},\n  \"max_primary_metric\": {:.6},\n  \"max_dP\": {:.6e},\n  \"max_dL_tot\": {:.6e},\n  \"suspect_tol\": {:.1e},\n  \"top_candidates\": {}\n}}\n",
         campaign.as_str(),
         if is_final { "DONE" } else { "RUNNING" },
         threads,
@@ -1051,11 +1176,11 @@ fn write_manifest_and_progress(
 
     let v_denom = stats.verified.max(1) as f64;
     let (metric_lbl, active_lbl, extra_lbl) = match campaign {
-        Campaign::RocheBreakup => ("mass_loss", "mass_loss > 0", "fragments > 1"),
+        Campaign::RocheBreakup | Campaign::SpinBreakup => ("mass_loss", "mass_loss > 0", "fragments > 1"),
         Campaign::EjectaBeta => ("beta", "m_ej > 0", "beta > 1.0"),
     };
     let progress_md = format!(
-        "# rubble-bench v3.0.3 Explorer Progress â€” `{}`\n\n\
+        "# rubble-bench v3.2.0 Explorer Progress — `{}`\n\n\
          - **Status:** `{}`\n\
          - **Elapsed / Budget:** `{:.1}s / {:.1}s`\n\
          - **Total runs:** `{}` (`Stage 1 = {}`, `Stage 2 = {}`)\n\
@@ -1158,7 +1283,9 @@ fn run_batch(
             let done_ref = done_count;
             let susp_ref = suspect_count;
             let print_ref = last_print;
-            scope.spawn(move || loop {
+            scope.spawn(move || {
+                let mut worker_grid = SpatialGrid::with_capacity(256);
+                loop {
                 if stop_ref.load(Ordering::Relaxed) {
                     break;
                 }
@@ -1170,7 +1297,7 @@ fn run_batch(
                 if i >= jobs.len() {
                     break;
                 }
-                let res = simulate_job(campaign, &jobs[i], None);
+                let res = simulate_job(campaign, &jobs[i], None, &mut worker_grid);
                 if res.flag != "VERIFIED" {
                     susp_ref.fetch_add(1, Ordering::Relaxed);
                 }
@@ -1224,6 +1351,7 @@ fn run_batch(
                             stage_label, d, rps, s, el, budget_sec, eta
                         );
                     }
+                }
                 }
             });
         }
@@ -1282,7 +1410,7 @@ pub fn run_explorer(
     let use_threads = threads.max(1);
     let use_budget = budget_sec.max(5.0);
     println!(
-        "rubble_bench_core v3.0.3 Autonomous Explorer | campaign='{}' | threads={} | budget={:.1}s | elite_cap={} | out='{}'",
+        "rubble_bench_core v3.2.0 Autonomous Explorer | campaign='{}' | threads={} | budget={:.1}s | elite_cap={} | out='{}'",
         campaign.as_str(),
         use_threads,
         use_budget,
@@ -1387,7 +1515,8 @@ pub fn run_explorer(
             e_n: r.e_n,
             spin0: r.spin0,
         };
-        let _ = simulate_job(campaign, &job, Some(&rdir));
+        let mut replay_grid = SpatialGrid::with_capacity(256);
+        let _ = simulate_job(campaign, &job, Some(&rdir), &mut replay_grid);
     }
     let top_json = format_top_json(&pool.top_replays, 3, true);
 

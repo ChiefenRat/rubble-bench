@@ -339,6 +339,215 @@ fn contact_forces_impl(
     (acc, alpha, e_spring, p_diss, n_contacts)
 }
 
+
+/// Evaluate clamped SSDEM contact forces strictly over pre-filtered canonical `(i, j)` pairs
+/// (such as output from `SpatialGrid::query_pairs`). Bit-for-bit equivalent to
+/// `contact_forces_clamped_f64` when `pairs` contains all overlapping pairs sorted `i < j`.
+pub fn contact_forces_pairs_clamped_f64(
+    positions: &[[f64; 3]],
+    velocities: &[[f64; 3]],
+    omega: &[[f64; 3]],
+    masses: &[f64],
+    radii: &[f64],
+    params: &ContactParams,
+    clamp_dt: f64,
+    pairs: &[(usize, usize)],
+) -> (Vec<[f64; 3]>, Vec<[f64; 3]>, f64, f64, usize) {
+    let n = positions.len();
+    let mut acc = vec![[0.0_f64; 3]; n];
+    let mut alpha = vec![[0.0_f64; 3]; n];
+    if params.k_n <= 0.0 || pairs.is_empty() {
+        return (acc, alpha, 0.0, 0.0, 0);
+    }
+
+    let k_n = params.k_n;
+    let e_n = params.e_n;
+    let c_adh = params.c_adh;
+    let mu_s = params.mu_s;
+    let mu_r = params.mu_r;
+    let gamma_t = params.gamma_t;
+    let gamma_r = params.gamma_r;
+
+    let mut e_spring = 0.0_f64;
+    let mut p_diss = 0.0_f64;
+    let mut n_contacts = 0usize;
+
+    for &(i, j) in pairs {
+        let xi = positions[i][0];
+        let yi = positions[i][1];
+        let zi = positions[i][2];
+        let dx = positions[j][0] - xi;
+        let dy = positions[j][1] - yi;
+        let dz = positions[j][2] - zi;
+        let d = (dx * dx + dy * dy + dz * dz).sqrt();
+        let ri = radii[i];
+        let rj = radii[j];
+        let r_sum = ri + rj;
+        let delta = r_sum - d;
+        if delta <= 0.0 {
+            continue;
+        }
+        n_contacts += 1;
+
+        let (nx, ny, nz) = if d > 1e-12 {
+            let inv_d = 1.0 / d;
+            (dx * inv_d, dy * inv_d, dz * inv_d)
+        } else {
+            (1.0, 0.0, 0.0)
+        };
+
+        let mi = masses[i];
+        let mj = masses[j];
+        let inv_mi = 1.0 / mi;
+        let inv_mj = 1.0 / mj;
+        let inv_ii = 1.0 / (0.4 * mi * ri * ri);
+        let inv_ij = 1.0 / (0.4 * mj * rj * rj);
+        let m_eff = (mi * mj) / (mi + mj);
+        let gamma_n = damping_from_restitution(k_n, e_n, m_eff);
+
+        let vxi = velocities[i][0];
+        let vyi = velocities[i][1];
+        let vzi = velocities[i][2];
+        let v_rel_n = (vxi - velocities[j][0]) * nx
+            + (vyi - velocities[j][1]) * ny
+            + (vzi - velocities[j][2]) * nz;
+
+        let f_raw = k_n * delta + gamma_n * v_rel_n;
+        let (f_n, diss_active) = if c_adh > 0.0 {
+            (f_raw - c_adh, true)
+        } else if params.repulsive_clamp {
+            if f_raw > 0.0 { (f_raw, true) } else { (0.0, false) }
+        } else {
+            (f_raw, true)
+        };
+
+        let fnx = f_n * nx;
+        let fny = f_n * ny;
+        let fnz = f_n * nz;
+        acc[i][0] -= fnx * inv_mi;
+        acc[i][1] -= fny * inv_mi;
+        acc[i][2] -= fnz * inv_mi;
+        acc[j][0] += fnx * inv_mj;
+        acc[j][1] += fny * inv_mj;
+        acc[j][2] += fnz * inv_mj;
+
+        e_spring += 0.5 * k_n * delta * delta;
+        if diss_active && gamma_n > 0.0 {
+            p_diss += gamma_n * v_rel_n * v_rel_n;
+        }
+
+        let f_n_load = if mu_s > 0.0 || mu_r > 0.0 { f_n.max(0.0) } else { 0.0 };
+        if f_n_load > 0.0 {
+            let d_i = d * (ri / r_sum);
+            let d_j = d * (rj / r_sum);
+            let wxi = omega[i][0];
+            let wyi = omega[i][1];
+            let wzi = omega[i][2];
+            let wxj = omega[j][0];
+            let wyj = omega[j][1];
+            let wzj = omega[j][2];
+
+            if mu_s > 0.0 {
+                let ws = [
+                    wxi * d_i + wxj * d_j,
+                    wyi * d_i + wyj * d_j,
+                    wzi * d_i + wzj * d_j,
+                ];
+                let c = cross3(ws, [nx, ny, nz]);
+                let vrx = (velocities[j][0] - vxi) - c[0];
+                let vry = (velocities[j][1] - vyi) - c[1];
+                let vrz = (velocities[j][2] - vzi) - c[2];
+                let vr_dot_n = vrx * nx + vry * ny + vrz * nz;
+                let vtx = vrx - vr_dot_n * nx;
+                let vty = vry - vr_dot_n * ny;
+                let vtz = vrz - vr_dot_n * nz;
+
+                let mut ftx = -gamma_t * vtx;
+                let mut fty = -gamma_t * vty;
+                let mut ftz = -gamma_t * vtz;
+                let ft_norm = (ftx * ftx + fty * fty + ftz * ftz).sqrt();
+                let mut ft_max = mu_s * f_n_load;
+                if clamp_dt > 0.0 {
+                    let vt_norm = (vtx * vtx + vty * vty + vtz * vtz).sqrt();
+                    let inv_mt = inv_mi + inv_mj + d_i * d_i * inv_ii + d_j * d_j * inv_ij;
+                    let ft_imp = (0.5 / inv_mt) * vt_norm / clamp_dt;
+                    if ft_imp < ft_max {
+                        ft_max = ft_imp;
+                    }
+                }
+                if ft_norm > ft_max && ft_norm > 0.0 {
+                    let scale = ft_max / ft_norm;
+                    ftx *= scale;
+                    fty *= scale;
+                    ftz *= scale;
+                }
+
+                acc[i][0] -= ftx * inv_mi;
+                acc[i][1] -= fty * inv_mi;
+                acc[i][2] -= ftz * inv_mi;
+                acc[j][0] += ftx * inv_mj;
+                acc[j][1] += fty * inv_mj;
+                acc[j][2] += ftz * inv_mj;
+
+                let ft = [ftx, fty, ftz];
+                let ti = cross3([-d_i * nx, -d_i * ny, -d_i * nz], ft);
+                let tj = cross3([-d_j * nx, -d_j * ny, -d_j * nz], ft);
+                alpha[i][0] += ti[0] * inv_ii;
+                alpha[i][1] += ti[1] * inv_ii;
+                alpha[i][2] += ti[2] * inv_ii;
+                alpha[j][0] += tj[0] * inv_ij;
+                alpha[j][1] += tj[1] * inv_ij;
+                alpha[j][2] += tj[2] * inv_ij;
+
+                let p_t = -(ftx * vtx + fty * vty + ftz * vtz);
+                if p_t > 0.0 {
+                    p_diss += p_t;
+                }
+            }
+
+            if mu_r > 0.0 {
+                let dwx = wxj - wxi;
+                let dwy = wyj - wyi;
+                let dwz = wzj - wzi;
+                let mut trx = -gamma_r * dwx;
+                let mut try_ = -gamma_r * dwy;
+                let mut trz = -gamma_r * dwz;
+                let tr_norm = (trx * trx + try_ * try_ + trz * trz).sqrt();
+                let r_eff = (ri * rj) / r_sum;
+                let mut tr_max = mu_r * f_n_load * r_eff;
+                if clamp_dt > 0.0 {
+                    let dw_norm = (dwx * dwx + dwy * dwy + dwz * dwz).sqrt();
+                    let inv_ir = inv_ii + inv_ij;
+                    let tr_imp = (0.5 / inv_ir) * dw_norm / clamp_dt;
+                    if tr_imp < tr_max {
+                        tr_max = tr_imp;
+                    }
+                }
+                if tr_norm > tr_max && tr_norm > 0.0 {
+                    let scale = tr_max / tr_norm;
+                    trx *= scale;
+                    try_ *= scale;
+                    trz *= scale;
+                }
+
+                alpha[i][0] -= trx * inv_ii;
+                alpha[i][1] -= try_ * inv_ii;
+                alpha[i][2] -= trz * inv_ii;
+                alpha[j][0] += trx * inv_ij;
+                alpha[j][1] += try_ * inv_ij;
+                alpha[j][2] += trz * inv_ij;
+
+                let p_r = -(trx * dwx + try_ * dwy + trz * dwz);
+                if p_r > 0.0 {
+                    p_diss += p_r;
+                }
+            }
+        }
+    }
+
+    (acc, alpha, e_spring, p_diss, n_contacts)
+}
+
 fn total_acc_f64(
     positions: &[[f64; 3]],
     velocities: &[[f64; 3]],

@@ -1,4 +1,4 @@
-//! CLI runner for `rubble_bench_core` (v3.0.3 — Autonomous Multi-Core Explorer).
+//! CLI runner for `rubble_bench_core` (v3.2.0 — Autonomous Multi-Core Explorer).
 
 use std::env;
 use std::path::PathBuf;
@@ -11,6 +11,7 @@ use rubble_bench_core::contact::{
 use rubble_bench_core::explorer::run_explorer;
 use rubble_bench_core::live::run_live_server;
 use rubble_bench_core::snapshot::{to_json_f32, to_json_f64, write_json_file};
+use rubble_bench_core::spatial_grid::bench_broadphase;
 use rubble_bench_core::{
     build_fixture_f64, cast_to_f32, compute_conserved_f32, compute_conserved_f64,
     run_velocity_verlet_f32, run_velocity_verlet_f64, FixtureKind,
@@ -42,6 +43,7 @@ struct CliArgs {
     threads: usize,
     budget_sec: f64,
     out_dir: Option<PathBuf>,
+    bench_broadphase: bool,
 }
 
 fn next_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
@@ -85,6 +87,7 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
     let mut threads: usize = 4;
     let mut budget_sec: f64 = 60.0;
     let mut out_dir: Option<PathBuf> = None;
+    let mut bench_broadphase: bool = false;
 
     let mut i = 1usize;
     while i < args.len() {
@@ -183,6 +186,9 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
             "--explore" => {
                 explore = Some(next_value(args, &mut i, "--explore")?);
             }
+            "--bench-broadphase" | "bench-broadphase" => {
+                bench_broadphase = true;
+            }
             "--threads" => {
                 let v = next_value(args, &mut i, "--threads")?;
                 threads = v.parse::<usize>().map_err(|_| format!("Invalid --threads '{}'", v))?;
@@ -234,11 +240,12 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
         threads,
         budget_sec,
         out_dir,
+        bench_broadphase,
     })
 }
 
 fn print_usage() {
-    println!("rubble_bench_core v3.0.3");
+    println!("rubble_bench_core v3.2.0");
     println!("Usage:");
     println!("  rubble_bench_core [--fixture kepler_e0|kepler_e05|fig8|plummer16|rubble_pair]");
     println!("                    [--precision fp64|fp32]");
@@ -248,12 +255,18 @@ fn print_usage() {
     println!("                    [--k-n <K> --e-n <E> --c-adh <C> --mu-s <MU_S> --mu-r <MU_R>]");
     println!("                    [--v-imp <V> --impact-b <B>]");
     println!("  rubble_bench_core --live [--port 9009] [--scenario filled_impact|tidal_disruption|accretion_disk|binary_merger] [--seed <S>]");
-    println!("  rubble_bench_core --explore roche_breakup|ejecta_beta [--threads <K>] [--budget-sec <S>] [--out-dir <path>] [--seed <S>]");
+    println!("  rubble_bench_core --explore roche_breakup|ejecta_beta|spin_breakup [--threads <K>] [--budget-sec <S>] [--out-dir <path>] [--seed <S>]");
+    println!("  rubble_bench_core --bench-broadphase");
 }
 
 fn run() -> Result<(), String> {
     let raw_args: Vec<String> = env::args().collect();
     let cli = parse_args(&raw_args)?;
+
+    if cli.bench_broadphase {
+        bench_broadphase();
+        return Ok(());
+    }
 
     if let Some(ref camp) = cli.explore {
         let seed = cli.seed.unwrap_or(2026);

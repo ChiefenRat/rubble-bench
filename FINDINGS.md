@@ -65,3 +65,54 @@ These entries record the verified overnight `v3.0.2` Windows runs (`3,076,624` t
   - **Cohesion (`c_adh < 0.04` vs `> 0.10`):** mean `beta` `0.607` vs `0.831`.
 - **Dataset:** `ejecta_beta_v3_0_3_1400k.parquet` (`Zstd`-compressed).
 
+
+## F-011 — Rotational Breakup Cliff (`spin_breakup`, `N = 249` FCC) & `dt`-Convergence Audit of the Friction Split (`v3.2.0`)
+
+- **Run:** `explore_spin_breakup_1798515351` (1-hour campaign on Windows 11, Intel i9-13900F, 24 threads, Rust `1.101.0`, `SpatialGrid` broad-phase `AUTO_GRID_CROSSOVER_N = 100`)
+- **Dataset:** `272,164` verified runs (`78.7 runs/s`), `0 SUSPECT_NUMERICAL`, `0 SUSPECT_FRICTION_INSTABILITY`
+- **Conservation:** `max |dP| = 1.04e-15`, `max |dL_tot| = 1.63e-14`
+- **Setup:** `N = 249` near-touching 3D FCC rubble-pile sphere (`step_a = 0.40`, `r = 0.138`, `M = 1.0`, `R = 1.0`, $\omega_c = 1.0$), `k_n = 28.0`, `e_n = 0.40`, `gamma_t = 8.0`, `gamma_r = 0.6`, `eps = 0.06`, `dt = 0.006`, `max_steps = 500` (`t_end = 3.0`), clamped tangential/rolling impulses, Lever #2 early-stop enabled for non-replay runs.
+
+### Verified `0.02`-Wide Sub-Bin Profile (`1.34..1.46 omega_c`)
+
+| `spin0` ($\omega_c$) | `n` | Mean `mass_loss` | `low_c` vs `high_c` | `low_mu` vs `high_mu` (`delta`) |
+| --- | ---: | ---: | --- | --- |
+| `1.34` | `703` | `0.026` | `0.069` vs `0.010` | `0.022` vs `0.031` (`+0.009`) |
+| `1.36` | `715` | `0.037` | `0.079` vs `0.023` | `0.026` vs `0.035` (`+0.010`) |
+| `1.38` | `15,340` | `0.665` | `0.688` vs `0.074` (`9x`) | `0.096` vs `0.100` (`+0.004`) |
+| `1.40` | `33,570` | `0.648` | `0.672` vs `0.456` | `0.319` vs `0.546` (**`+0.227`**) |
+| `1.42` | `161,634` | `0.718` | `0.743` vs `0.772` (Stage-2 skew) | `0.604` vs `0.784` (**`+0.180`**) |
+| `1.44` | `1,434` | `0.803` | `0.904` vs `0.844` | `0.758` vs `0.862` (**`+0.104`**) |
+| `1.46` | `743` | `0.919` | `0.946` vs `0.917` | `0.900` vs `0.928` (`+0.028`) |
+
+### `dt`-Convergence Audit on the `spin0 = 1.40` Friction Split (Exact `fp64` C Replica)
+
+Fixed `t_end = 3.0`, `N = 249`, `spin0 = 1.40`, `c_adh = 0.030`, `mu_r = 0.005`, clamped SSDEM contacts, `gcc -O2 -lm`:
+
+| Seed | `dt` | Steps | `mu_s = 0.15` `mass_loss` (frags, `max_w`) | `mu_s = 0.80` `mass_loss` (frags, `max_w`) | `delta` (`high - low`) | Max `|dL_tot|` |
+| ---: | ---: | ---: | --- | --- | ---: | ---: |
+| `1001` | `0.0060` | `500` | `0.1968` (`15`, `2.027`) | `0.1647` (`13`, `2.812`) | `-0.0321` | `2.23e-16` |
+| `1001` | `0.0030` | `1000` | `0.2249` (`17`, `2.034`) | `0.3655` (`15`, `2.739`) | `+0.1406` | `6.67e-16` |
+| `1001` | `0.0015` | `2000` | `0.4016` (`17`, `2.134`) | `0.1606` (`14`, `2.636`) | `-0.2410` | `4.47e-16` |
+| `2002` | `0.0060` | `500` | `0.2169` (`14`, `2.130`) | `0.1687` (`13`, `2.807`) | `-0.0482` | `3.52e-17` |
+| `2002` | `0.0030` | `1000` | `0.2329` (`16`, `2.217`) | `0.1566` (`12`, `2.673`) | `-0.0763` | `2.30e-16` |
+| `2002` | `0.0015` | `2000` | `0.2329` (`16`, `2.285`) | `0.1647` (`13`, `2.505`) | `-0.0682` | `2.24e-16` |
+| `3003` | `0.0060` | `500` | `0.2008` (`13`, `2.224`) | `0.1727` (`12`, `2.533`) | `-0.0281` | `8.88e-16` |
+| `3003` | `0.0030` | `1000` | `0.1727` (`12`, `2.179`) | `0.1486` (`11`, `2.831`) | `-0.0241` | `1.00e-15` |
+| `3003` | `0.0015` | `2000` | `0.1406` (`10`, `2.084`) | `0.1406` (`11`, `2.935`) | `0.0000` | `8.88e-16` |
+
+Cohesion cross-check (`seed = 1001`, `spin0 = 1.40`, `mu_r = 0.005`, `t_end = 3.0`):
+
+| `c_adh` | `dt = 0.006` (`low -> high`, `delta`) | `dt = 0.0015` (`low -> high`, `delta`) |
+| ---: | --- | --- |
+| `0.000` | `0.574 -> 0.610` (`+0.036`) | `0.723 -> 0.586` (`-0.137`) |
+| `0.010` | `0.217 -> 0.586` (`+0.369`) | `0.245 -> 0.161` (`-0.084`) |
+| `0.020` | `0.120 -> 0.177` (`+0.056`) | `0.116 -> 0.165` (`+0.048`) |
+| `0.050` | `0.209 -> 0.386` (`+0.177`) | `0.189 -> 0.185` (`-0.004`) |
+
+### Verdict (Honest Classification)
+
+- **Sharp rotational cliff (`1.36 -> 1.46 omega_c`) & cohesion stabilization (`1.38`: `9x` less loss at high `c_adh`):** **Verified.** Robust across the 272k-run campaign and consistent with tensile bonding resisting centrifugal shedding.
+- **High-`mu_s` -> higher `mass_loss` shift (`+0.227` at `1.40`, `+0.180` at `1.42`):** **NOT confirmed as robust physics (timestep-sensitive / cliff-artifact candidate).** In the exact `fp64` replica at `c_adh = 0.030`, `mu_s = 0.80` does *not* systematically exceed `mu_s = 0.15` across seeds 1001/2002/3003. In the `seed = 1001` cohesion sweep, `dt = 0.006` produced positive `high - low` deltas on all four `c_adh` values (`+0.036` to `+0.369`), whereas tightening `4x` to `dt = 0.0015` reversed or flattened three of four (`-0.137`, `-0.084`, `+0.048`, `-0.004`). Total dissipation `e_diss` also shifted slightly downward with smaller `dt` (`~0.093 -> ~0.083`), while individual-grain peak spin `max_omega` remained consistently higher for `mu_s = 0.80` (`2.51..2.94` vs `2.03..2.29`, bounded and conservative).
+- **Recommended follow-up:** Before treating any friction-induced destabilization in `spin_breakup` as physical, run a tighter `dt = 0.0015` targeted sweep across `1.36..1.46 omega_c` with uniform (non-adaptive) Stage-1 sampling to eliminate both timestep sensitivity and Stage-2 clustering skew.
+

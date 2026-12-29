@@ -1,4 +1,4 @@
-"""Zero-dependency streaming Discovery Report & SVG Map for rubble-bench v3.0.3 Explorer.
+"""Zero-dependency streaming Discovery Report & SVG Map for rubble-bench v3.2.0 Explorer.
 
 Usage:
     python -m python_ref.explore_report <explore_dir>
@@ -76,7 +76,7 @@ def _reservoir_push(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Generate streaming discovery report & SVG map for rubble-bench v3.0.3 explorer"
+        description="Generate streaming discovery report & SVG map for rubble-bench v3.2.0 explorer"
     )
     parser.add_argument("explore_dir", help="Path to runs/explore_<campaign>_<ts>")
     args = parser.parse_args()
@@ -122,6 +122,8 @@ def main() -> int:
         "high_c": [0.0, 0.0],
         "retro": [0.0, 0.0],
         "pro": [0.0, 0.0],
+        "sub_crit": [0.0, 0.0],
+        "sup_crit": [0.0, 0.0],
     }
 
     best_beta_row: Optional[Dict[str, str]] = None
@@ -148,13 +150,18 @@ def main() -> int:
         for r in reader:
             total_rows += 1
             if campaign is None:
-                campaign = (
-                    "roche_breakup"
-                    if _safe_float(r.get("q_over_r_roche")) > 0.0
-                    else "ejecta_beta"
-                )
-            x_key = "q_over_r_roche" if campaign == "roche_breakup" else "v_imp"
-            y_key = "mu_s" if campaign == "roche_breakup" else "c_adh"
+                if _safe_float(r.get("q_over_r_roche")) > 0.0:
+                    campaign = "roche_breakup"
+                elif _safe_float(r.get("v_imp")) > 0.0:
+                    campaign = "ejecta_beta"
+                else:
+                    campaign = "spin_breakup"
+            if campaign == "roche_breakup":
+                x_key, y_key = "q_over_r_roche", "mu_s"
+            elif campaign == "spin_breakup":
+                x_key, y_key = "spin0", "c_adh"
+            else:
+                x_key, y_key = "v_imp", "c_adh"
 
             stage = int(_safe_float(r.get("stage"), 1.0))
             if stage == 1:
@@ -234,6 +241,30 @@ def main() -> int:
                 elif spin0 > 0.15:
                     sg["pro"][0] += prim
                     sg["pro"][1] += 1.0
+            elif campaign == "spin_breakup":
+                if prim > 0.0:
+                    n_active_primary += 1
+                if int(_safe_float(r.get("fragments"), 1.0)) > 1:
+                    n_active_extra += 1
+                if mu_s < 0.3:
+                    sg["low_mu"][0] += prim
+                    sg["low_mu"][1] += 1.0
+                elif mu_s > 0.6:
+                    sg["high_mu"][0] += prim
+                    sg["high_mu"][1] += 1.0
+                if c_adh < 0.02:
+                    sg["low_c"][0] += prim
+                    sg["low_c"][1] += 1.0
+                elif c_adh > 0.05:
+                    sg["high_c"][0] += prim
+                    sg["high_c"][1] += 1.0
+                spin0 = _safe_float(r.get("spin0"))
+                if spin0 < 1.0:
+                    sg["sub_crit"][0] += prim
+                    sg["sub_crit"][1] += 1.0
+                elif spin0 > 1.2:
+                    sg["sup_crit"][0] += prim
+                    sg["sup_crit"][1] += 1.0
             else:
                 m_ej_val = _safe_float(r.get("m_ej_frac"))
                 frags_val = int(_safe_float(r.get("fragments"), 1.0))
@@ -320,6 +351,35 @@ def main() -> int:
                 findings_lines.append(
                     f"- **Spin effect (retrograde `<-0.15` vs prograde `>+0.15`):** mean mass loss `{rt:.3f}` vs `{pr:.3f}` (`delta = {pr - rt:+.3f}`)."
                 )
+        elif campaign == "spin_breakup":
+            dist_lines.append(
+                f"- **`mass_loss` distribution (`n={verified_count:,}` verified, {q_note}):** "
+                f"min `{p_min:.3f}` | p50 `{_percentile(primary_reservoir, 0.50):.3f}` | "
+                f"p90 `{_percentile(primary_reservoir, 0.90):.3f}` | max **`{p_max:.3f}`**"
+            )
+            dist_lines.append(
+                f"- **Active shedding rate:** `{n_active_primary:,}/{verified_count:,}` "
+                f"(**{100.0 * n_active_primary / n_v:.1f}%**) with `mass_loss > 0`; "
+                f"`{n_active_extra:,}/{verified_count:,}` (**{100.0 * n_active_extra / n_v:.1f}%**) with `fragments > 1`"
+            )
+            if sg["sub_crit"][1] > 0 and sg["sup_crit"][1] > 0:
+                sc = sg["sub_crit"][0] / sg["sub_crit"][1]
+                hc_sp = sg["sup_crit"][0] / sg["sup_crit"][1]
+                findings_lines.append(
+                    f"- **Spin regime (`spin0 < 1.0` vs `> 1.2` omega_c):** mean mass loss `{sc:.3f}` vs `{hc_sp:.3f}` (`delta = {hc_sp - sc:+.3f}`)."
+                )
+            if sg["low_c"][1] > 0 and sg["high_c"][1] > 0:
+                lc = sg["low_c"][0] / sg["low_c"][1]
+                hc = sg["high_c"][0] / sg["high_c"][1]
+                findings_lines.append(
+                    f"- **Cohesion effect (`c_adh < 0.02` vs `> 0.05`):** mean mass loss `{lc:.3f}` vs `{hc:.3f}` (`delta = {hc - lc:+.3f}`)."
+                )
+            if sg["low_mu"][1] > 0 and sg["high_mu"][1] > 0:
+                lm = sg["low_mu"][0] / sg["low_mu"][1]
+                hm = sg["high_mu"][0] / sg["high_mu"][1]
+                findings_lines.append(
+                    f"- **Friction effect (`mu_s < 0.3` vs `> 0.6`):** mean mass loss `{lm:.3f}` vs `{hm:.3f}` (`delta = {hm - lm:+.3f}`)."
+                )
         else:
             dist_lines.append(
                 f"- **`beta` distribution (`n={verified_count:,}` verified, {q_note}):** "
@@ -357,7 +417,7 @@ def main() -> int:
     elapsed = _safe_float(manifest.get("elapsed_sec"))
     rate_str = f" (`{total_rows / elapsed:.1f} runs/s`)" if elapsed > 1e-6 else ""
     md: List[str] = [
-        f"# rubble-bench v3.0.3 Discovery Report — `{campaign}`",
+        f"# rubble-bench v3.2.0 Discovery Report — `{campaign}`",
         "",
         f"- **Directory:** `{out_dir}`",
         f"- **Total runs:** `{total_rows:,}` (`Stage 1 = {stage1_all:,}`, `Stage 2 = {stage2_all:,}`)",
@@ -387,6 +447,16 @@ def main() -> int:
             md.append(
                 f"| {idx} | {r['run_id']} | {r['stage']} | {_safe_float(r['q_over_r_roche']):.3f} "
                 f"| {_safe_float(r['mu_s']):.2f} | {_safe_float(r['c_adh']):.4f} | {_safe_float(r['spin0']):+.2f} "
+                f"| {_safe_float(r['primary_metric']):.3f} | {_safe_float(r['m_lr_frac']):.3f} "
+                f"| {r['fragments']} | {_safe_float(r['anomaly_score']):.3f} | {_safe_float(r['dL_tot']):.1e} |"
+            )
+    elif campaign == "spin_breakup":
+        md.append("| Rank | Run | Stage | `spin0` | `c_adh` | `mu_s` | `mu_r` | `mass_loss` | `M_lr` | Frags | `score` | `|dL_tot|` |")
+        md.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+        for idx, r in enumerate(top10, 1):
+            md.append(
+                f"| {idx} | {r['run_id']} | {r['stage']} | {_safe_float(r['spin0']):.3f} "
+                f"| {_safe_float(r['c_adh']):.4f} | {_safe_float(r['mu_s']):.2f} | {_safe_float(r['mu_r']):.3f} "
                 f"| {_safe_float(r['primary_metric']):.3f} | {_safe_float(r['m_lr_frac']):.3f} "
                 f"| {r['fragments']} | {_safe_float(r['anomaly_score']):.3f} | {_safe_float(r['dL_tot']):.1e} |"
             )
@@ -443,6 +513,15 @@ def main() -> int:
         ref_label = "Fluid Roche (1.0)"
         metric_name = "mass_loss_frac"
         c_max = 1.0
+    elif campaign == "spin_breakup":
+        x_key, y_key = "spin0", "c_adh"
+        x_label, y_label = "Initial Spin spin0 (units of critical omega_c)", "Cohesion c_adh"
+        x_min, x_max = 0.35, 2.25
+        y_min, y_max = 0.00, 0.085
+        ref_x = 1.0
+        ref_label = "Fluid omega_c (1.0)"
+        metric_name = "mass_loss_frac"
+        c_max = 1.0
     else:
         x_key, y_key = "v_imp", "c_adh"
         x_label, y_label = "Impact Speed v_imp (code units)", "Cohesion c_adh"
@@ -465,7 +544,7 @@ def main() -> int:
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" font-family="system-ui, -apple-system, Segoe UI, sans-serif">',
         f'<rect width="{w}" height="{h}" fill="#0f172a"/>',
         f'<text x="{w / 2:.1f}" y="26" fill="#f8fafc" font-size="16" font-weight="700" text-anchor="middle">'
-        f'rubble-bench v3.0.3 Explorer Map — {html.escape(campaign)}</text>',
+        f'rubble-bench v3.2.0 Explorer Map — {html.escape(campaign)}</text>',
         f'<text x="{w / 2:.1f}" y="44" fill="#94a3b8" font-size="11" text-anchor="middle">'
         f'{verified_count:,} verified  |  {suspect_count:,} num-suspect  |  {friction_suspect_count:,} fric-suspect  |  color = {html.escape(metric_name)}{html.escape(s2_note)}</text>',
         f'<rect x="{ml}" y="{mt}" width="{pw}" height="{ph}" fill="#1e293b" stroke="#334155" stroke-width="1"/>',

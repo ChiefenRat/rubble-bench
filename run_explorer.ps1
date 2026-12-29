@@ -1,10 +1,10 @@
-# One-click runner for rubble-bench v3.0.3 Autonomous Multi-Core Hypothesis Explorer
+# One-click runner for rubble-bench v3.2.0 Autonomous Multi-Core Hypothesis Explorer
 # Example:
 #   .\run_explorer.ps1 -Campaign roche_breakup -Minutes 2 -Threads 16
 #   .\run_explorer.ps1 -Campaign ejecta_beta -Minutes 240 -Threads 16
 
 param(
-    [ValidateSet("roche_breakup", "ejecta_beta")]
+    [ValidateSet("roche_breakup", "ejecta_beta", "spin_breakup")]
     [string]$Campaign = "roche_breakup",
     [double]$Minutes = 2.0,
     [int]$Threads = 16,
@@ -27,7 +27,7 @@ $BudgetSec = [math]::Max(5, [int][math]::Round($Minutes * 60.0))
 $Stamp = [int][double]::Parse((Get-Date -UFormat %s))
 $OutDir = Join-Path $Root "runs\explore_${Campaign}_${Stamp}"
 
-Write-Host "Launching rubble-bench v3.0.3 Explorer: $Campaign | ${BudgetSec}s | $Threads threads" -ForegroundColor Cyan
+Write-Host "Launching rubble-bench v3.2.0 Explorer: $Campaign | ${BudgetSec}s | $Threads threads" -ForegroundColor Cyan
 Write-Host "Output directory: $OutDir" -ForegroundColor Gray
 & $RustExe --explore $Campaign --threads $Threads --budget-sec $BudgetSec --out-dir $OutDir --seed $Seed
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

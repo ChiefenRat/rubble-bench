@@ -5,6 +5,9 @@ pub mod contact;
 pub mod explorer;
 pub mod live;
 pub mod snapshot;
+pub mod spatial_grid;
+
+pub use spatial_grid::{contact_pairs_brute_f64, contact_pairs_grid_f64, Broadphase, SpatialGrid};
 
 /// Exact 64-bit SplitMix64 PRNG matching `python_ref/fixtures.py`.
 #[derive(Clone, Debug)]
