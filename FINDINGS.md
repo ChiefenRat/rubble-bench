@@ -175,3 +175,9 @@ Cohesion cross-check (`seed = 1001`, `spin0 = 1.40`, `mu_r = 0.005`, `t_end = 3.
 - **50/50 cliff shifted downward with resolution:** **`spin0 = 1.35–1.38 omega_c`** (`24–40` frags, `score = 2.224`), down from `1.41–1.42 omega_c` at `N = 249`!
 - **Stage-2 selection-bias caveat (must audit at fixed `spin0` slices):** Pooled means invert compared to `N = 249` (`c_adh < 0.02` vs `> 0.05`: `0.465 vs 0.535`, `delta = +0.071`; `mu_s < 0.3` vs `> 0.6`: `0.424 vs 0.499`, `delta = +0.075`). Do **not** treat pooled means as physical inversions until verified inside fixed `0.02`-wide `spin0` bins using `audit_spin_n500_slices.py`.
 
+
+## F-016 — spin_breakup_n500 Controlled dt-Convergence Audit (v3.5.0)
+- Controlled N = 531 C replica (c_adh = 0.030, mu_r = 0.005, t_end = 3.0, seeds 1001/2002/3003, max |dP| = 6.78e-16, max |dL_tot| = 1.11e-15).
+- At spin0 = 1.38, mu_s = 0.80 <= mu_s = 0.15 in 9/9 paired runs: mean delta -0.0232 (dt=0.00300), -0.0947 (dt=0.00150), -0.1016 (dt=0.00075).
+- At spin0 = 1.36, flat across friction (-0.0063, +0.0013, -0.0082).
+- Conclusion: No dt bug or v3.5.1 patch needed; higher friction still stabilizes breakup at N = 531. The +0.338..+0.488 marginal slice delta in v3.5.0 reflects Stage-2 multivariate confounding (Simpson's Paradox).
