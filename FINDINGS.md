@@ -144,3 +144,5 @@ Cohesion cross-check (`seed = 1001`, `spin0 = 1.40`, `mu_r = 0.005`, `t_end = 3.
 - **Deep shattering regime (`mu_s = 0.00`):** up to **`87` fragments** (`m_ej = 0.414`, `beta = 0.504`, `score = 1.189`).
 - **Cohesion (`c_adh < 0.04` vs `> 0.10`):** mean `beta` **`0.716` vs `0.923` (`delta = +0.207`)**.
 
+
+

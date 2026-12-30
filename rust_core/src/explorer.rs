@@ -1,4 +1,4 @@
-//! Autonomous Multi-Core Hypothesis Explorer (`rubble_bench_core` v3.3.0).
+//! Autonomous Multi-Core Hypothesis Explorer (`rubble_bench_core` v3.5.0).
 //!
 //! Zero external crates: uses only `std::thread::scope`, `std::sync::{Mutex, atomic}`,
 //! `std::fs`, `std::io::{BufWriter, Write}`, and `std::time`.
@@ -30,7 +30,9 @@ pub enum Campaign {
     RocheBreakup,
     EjectaBeta,
     EjectaBetaHires,
+    EjectaBetaN500,
     SpinBreakup,
+    SpinBreakupN500,
 }
 
 impl Campaign {
@@ -39,7 +41,9 @@ impl Campaign {
             "roche_breakup" => Ok(Campaign::RocheBreakup),
             "ejecta_beta" => Ok(Campaign::EjectaBeta),
             "ejecta_beta_hires" => Ok(Campaign::EjectaBetaHires),
+            "ejecta_beta_n500" => Ok(Campaign::EjectaBetaN500),
             "spin_breakup" => Ok(Campaign::SpinBreakup),
+            "spin_breakup_n500" => Ok(Campaign::SpinBreakupN500),
             _ => Err(format!(
                 "Unknown --explore campaign '{}'. Expected roche_breakup|ejecta_beta|spin_breakup",
                 s
@@ -52,7 +56,9 @@ impl Campaign {
             Campaign::RocheBreakup => "roche_breakup",
             Campaign::EjectaBeta => "ejecta_beta",
             Campaign::EjectaBetaHires => "ejecta_beta_hires",
+            Campaign::EjectaBetaN500 => "ejecta_beta_n500",
             Campaign::SpinBreakup => "spin_breakup",
+            Campaign::SpinBreakupN500 => "spin_breakup_n500",
         }
     }
 }
@@ -456,6 +462,80 @@ fn simulate_job(
             };
             (dt_use, 0.04_f64, steps_use, p, m_imp * job.v_imp)
         }
+        Campaign::EjectaBetaN500 => {
+            // N=531 3D FCC target (1 grain ~ 0.00188 mass) + 1 impactor (N=532 on SpatialGrid)
+            let pts = pack_fcc_sphere(0.52, 0.1664);
+            let m_t = 1.0_f64;
+            let mp = m_t / (pts.len() as f64);
+            for pt in pts {
+                let rx = pt[0] + 0.0015 * rng.next_signed();
+                let ry = pt[1] + 0.0015 * rng.next_signed();
+                let rz = pt[2] + 0.0015 * rng.next_signed();
+                masses.push(mp);
+                radii.push(0.058);
+                positions.push([rx, ry, rz]);
+                velocities.push([0.0, 0.0, 0.0]);
+                omega.push([0.0, 0.0, 0.0]);
+            }
+            let m_imp = 0.04_f64;
+            let y_off = job.impact_b * 0.52;
+            masses.push(m_imp);
+            radii.push(0.095);
+            positions.push([-1.05, y_off, 0.0]);
+            velocities.push([job.v_imp, 0.0, 0.0]);
+            omega.push([0.0, 0.0, 0.0]);
+
+            let dt_use = if job.v_imp >= 5.0 {
+                0.0012
+            } else if job.v_imp >= 3.2 {
+                0.0015
+            } else {
+                0.0025
+            };
+            let steps_use = ((1.10_f64) / dt_use).round() as usize;
+            let p = ContactParams {
+                k_n: 80.0,
+                e_n: job.e_n,
+                c_adh: job.c_adh,
+                mu_s: job.mu_s,
+                mu_r: 0.04,
+                gamma_t: 18.0,
+                gamma_r: 1.2,
+                use_gravity: true,
+                repulsive_clamp: false,
+            };
+            (dt_use, 0.04_f64, steps_use, p, m_imp * job.v_imp)
+        }
+        Campaign::SpinBreakupN500 => {
+            // N=531 near-touching 3D FCC rubble-pile sphere (M=1.0, R=1.0 => omega_c=1.0).
+            // Same r/step_a ratio (~0.344) as N=249 for clean N-scaling comparison on SpatialGrid.
+            let pts = pack_fcc_sphere(1.0, 0.320);
+            let m_tot = 1.0_f64;
+            let mp = m_tot / (pts.len() as f64);
+            let w0 = job.spin0;
+            for pt in pts {
+                let rx = pt[0] + 0.001 * rng.next_signed();
+                let ry = pt[1] + 0.001 * rng.next_signed();
+                let rz = pt[2] + 0.001 * rng.next_signed();
+                masses.push(mp);
+                radii.push(0.110);
+                positions.push([rx, ry, rz]);
+                velocities.push([-w0 * ry, w0 * rx, 0.0]);
+                omega.push([0.0, 0.0, w0]);
+            }
+            let p = ContactParams {
+                k_n: 28.0,
+                e_n: 0.40,
+                c_adh: job.c_adh,
+                mu_s: job.mu_s,
+                mu_r: job.mu_r,
+                gamma_t: 8.0,
+                gamma_r: 0.6,
+                use_gravity: true,
+                repulsive_clamp: false,
+            };
+            (0.006_f64, 0.06_f64, 500usize, p, 0.0_f64)
+        }
         Campaign::SpinBreakup => {
             // N=249 near-touching 3D FCC rubble-pile sphere (M=1.0, R=1.0 => omega_c=1.0).
             // Uses SpatialGrid (N >= 100) for contact broad-phase + exact clamped damping.
@@ -504,7 +584,7 @@ fn simulate_job(
     let (_, p0, _) = compute_conserved_f64(&state);
     let l0_tot = total_angular_momentum_with_spin_f64(&state, &omega);
 
-    let init_clamp_dt = if campaign == Campaign::SpinBreakup { dt * 0.25 } else { dt };
+    let init_clamp_dt = if matches!(campaign, Campaign::SpinBreakup | Campaign::SpinBreakupN500) { dt * 0.25 } else { dt };
     let (mut acc, mut alpha, mut _e_spring, mut p_diss, mut n_contacts) = total_acc(
         &state.positions,
         &state.velocities,
@@ -531,7 +611,7 @@ fn simulate_job(
         // Contact-aware sub-stepping strictly on SpinBreakup (fixes F-011 dt sensitivity:
         // runs at converged dt_eff = 0.0015 whenever contacts are active, skipping sub-steps
         // during contact-free flight). Legacy campaigns always run substeps = 1 for exact parity.
-        let substeps = if campaign == Campaign::SpinBreakup && n_contacts > 0 { 4usize } else { 1usize };
+        let substeps = if matches!(campaign, Campaign::SpinBreakup | Campaign::SpinBreakupN500) && n_contacts > 0 { 4usize } else { 1usize };
         let h = dt / (substeps as f64);
         let half_h = 0.5 * h;
         for _ in 0..substeps {
@@ -581,7 +661,7 @@ fn simulate_job(
                 let _ = write_extended_snapshot(&fname, &state, &omega, e_diss);
                 replay_idx += 1;
             }
-        } else if campaign == Campaign::SpinBreakup && s >= 180 && s % 60 == 0 {
+        } else if matches!(campaign, Campaign::SpinBreakup | Campaign::SpinBreakupN500) && s >= 180 && s % 60 == 0 {
             // Lever #2 safe early-stop: stop early only when body is clearly intact
             // with zero shedding after settling OR already catastrophically disrupted.
             let mut max_r2 = 0.0_f64;
@@ -617,8 +697,8 @@ fn simulate_job(
     let finite_ok = dp.is_finite() && dl_tot.is_finite() && e_diss.is_finite() && max_w.is_finite();
     let omega_limit = match campaign {
         Campaign::RocheBreakup => 50.0_f64,
-        Campaign::EjectaBeta | Campaign::EjectaBetaHires => 80.0_f64,
-        Campaign::SpinBreakup => 50.0_f64,
+        Campaign::EjectaBeta | Campaign::EjectaBetaHires | Campaign::EjectaBetaN500 => 80.0_f64,
+        Campaign::SpinBreakup | Campaign::SpinBreakupN500 => 50.0_f64,
     };
     let flag = if !finite_ok || dp > SUSPECT_TOL || dl_tot > SUSPECT_TOL {
         "SUSPECT_NUMERICAL"
@@ -650,7 +730,7 @@ fn simulate_job(
                 let score = active_bonus + 0.85 * trans_bonus + frag_bonus;
                 (mlr, mass_loss, dev, mass_loss, frags, score)
             }
-            Campaign::EjectaBeta | Campaign::EjectaBetaHires => {
+            Campaign::EjectaBeta | Campaign::EjectaBetaHires | Campaign::EjectaBetaN500 => {
                 let target_n = n - 1;
                 // Compute largest remnant momentum along +x among target particles
                 let mut parent: Vec<usize> = (0..target_n).collect();
@@ -715,7 +795,7 @@ fn simulate_job(
                 let score = 1.8 * beta_pos + ej_bonus + frag_bonus + active_cliff;
                 (mlr, beta, beta_excess, m_ej, frags, score)
             }
-            Campaign::SpinBreakup => {
+            Campaign::SpinBreakup | Campaign::SpinBreakupN500 => {
                 let (frags, mlr, _) =
                     compute_fragments_subset(&state.positions, &state.masses, &state.radii, 0);
                 let mass_loss = (1.0 - mlr).max(0.0);
@@ -782,7 +862,7 @@ fn build_stage1_jobs(campaign: Campaign, count: usize, base_seed: u64) -> Vec<Jo
                 e_n: 0.45,
                 spin0: -0.50 + 1.00 * h5,        // -0.50 .. +0.50
             },
-            Campaign::EjectaBeta | Campaign::EjectaBetaHires => Job {
+            Campaign::EjectaBeta | Campaign::EjectaBetaHires | Campaign::EjectaBetaN500 => Job {
                 stage: 1,
                 run_id: idx + 1,
                 seed,
@@ -795,7 +875,7 @@ fn build_stage1_jobs(campaign: Campaign, count: usize, base_seed: u64) -> Vec<Jo
                 e_n: 0.25 + 0.65 * h5,           // 0.25 .. 0.90
                 spin0: 0.0,
             },
-            Campaign::SpinBreakup => Job {
+            Campaign::SpinBreakup | Campaign::SpinBreakupN500 => Job {
                 stage: 1,
                 run_id: idx + 1,
                 seed,
@@ -831,14 +911,14 @@ fn normalized_dist(campaign: Campaign, a: &RunResult, b: &RunResult) -> f64 {
             let d4 = (a.spin0 - b.spin0) / 1.00;
             (d1 * d1 + d2 * d2 + d3 * d3 + d4 * d4).sqrt()
         }
-        Campaign::EjectaBeta | Campaign::EjectaBetaHires => {
+        Campaign::EjectaBeta | Campaign::EjectaBetaHires | Campaign::EjectaBetaN500 => {
             let d1 = (a.v_imp - b.v_imp) / 5.8;
             let d2 = (a.impact_b - b.impact_b) / 0.50;
             let d3 = (a.c_adh - b.c_adh) / 0.15;
             let d4 = (a.mu_s - b.mu_s) / 0.90;
             (d1 * d1 + d2 * d2 + d3 * d3 + d4 * d4).sqrt()
         }
-        Campaign::SpinBreakup => {
+        Campaign::SpinBreakup | Campaign::SpinBreakupN500 => {
             let d1 = (a.spin0 - b.spin0) / 1.80;
             let d2 = (a.c_adh - b.c_adh) / 0.080;
             let d3 = (a.mu_s - b.mu_s) / 0.90;
@@ -1036,7 +1116,7 @@ impl OnlineStats {
             }
             self.sum_primary += r.primary_metric;
             match campaign {
-                Campaign::RocheBreakup | Campaign::SpinBreakup => {
+                Campaign::RocheBreakup | Campaign::SpinBreakup | Campaign::SpinBreakupN500 => {
                     if r.primary_metric > 0.0 {
                         self.active_primary += 1;
                     }
@@ -1044,7 +1124,7 @@ impl OnlineStats {
                         self.active_extra += 1;
                     }
                 }
-                Campaign::EjectaBeta | Campaign::EjectaBetaHires => {
+                Campaign::EjectaBeta | Campaign::EjectaBetaHires | Campaign::EjectaBetaN500 => {
                     if r.m_ej_frac > 0.0 {
                         self.active_primary += 1;
                     }
@@ -1100,7 +1180,7 @@ fn build_stage2_jobs(
                     e_n: 0.45,
                     spin0: (center.spin0 + jitter_scale * 1.00 * rng.next_signed()).clamp(-0.6, 0.6),
                 },
-                Campaign::EjectaBeta | Campaign::EjectaBetaHires => Job {
+                Campaign::EjectaBeta | Campaign::EjectaBetaHires | Campaign::EjectaBetaN500 => Job {
                     stage: 2,
                     run_id: next_id,
                     seed: j_seed,
@@ -1113,7 +1193,7 @@ fn build_stage2_jobs(
                     e_n: (center.e_n + jitter_scale * 0.65 * rng.next_signed()).clamp(0.2, 0.95),
                     spin0: 0.0,
                 },
-                Campaign::SpinBreakup => Job {
+                Campaign::SpinBreakup | Campaign::SpinBreakupN500 => Job {
                     stage: 2,
                     run_id: next_id,
                     seed: j_seed,
@@ -1156,7 +1236,7 @@ fn build_stage2_jobs(
                 e_n: 0.45,
                 spin0: -0.50 + 1.00 * h5,
             },
-            Campaign::EjectaBeta | Campaign::EjectaBetaHires => Job {
+            Campaign::EjectaBeta | Campaign::EjectaBetaHires | Campaign::EjectaBetaN500 => Job {
                 stage: 2,
                 run_id: next_id,
                 seed: j_seed,
@@ -1169,7 +1249,7 @@ fn build_stage2_jobs(
                 e_n: 0.25 + 0.65 * h5,
                 spin0: 0.0,
             },
-            Campaign::SpinBreakup => Job {
+            Campaign::SpinBreakup | Campaign::SpinBreakupN500 => Job {
                 stage: 2,
                 run_id: next_id,
                 seed: j_seed,
@@ -1207,7 +1287,7 @@ fn write_manifest_and_progress(
         0.0
     };
     let manifest = format!(
-        "{{\n  \"version\": \"3.3.0\",\n  \"campaign\": \"{}\",\n  \"status\": \"{}\",\n  \"threads\": {},\n  \"budget_sec\": {:.2},\n  \"elapsed_sec\": {:.2},\n  \"total_runs\": {},\n  \"stage1_runs\": {},\n  \"stage2_runs\": {},\n  \"verified_runs\": {},\n  \"suspect_runs\": {},\n  \"friction_suspect_runs\": {},\n  \"runs_per_sec\": {:.2},\n  \"elite_pool_size\": {},\n  \"max_primary_metric\": {:.6},\n  \"max_dP\": {:.6e},\n  \"max_dL_tot\": {:.6e},\n  \"suspect_tol\": {:.1e},\n  \"top_candidates\": {}\n}}\n",
+        "{{\n  \"version\": \"3.5.0\",\n  \"campaign\": \"{}\",\n  \"status\": \"{}\",\n  \"threads\": {},\n  \"budget_sec\": {:.2},\n  \"elapsed_sec\": {:.2},\n  \"total_runs\": {},\n  \"stage1_runs\": {},\n  \"stage2_runs\": {},\n  \"verified_runs\": {},\n  \"suspect_runs\": {},\n  \"friction_suspect_runs\": {},\n  \"runs_per_sec\": {:.2},\n  \"elite_pool_size\": {},\n  \"max_primary_metric\": {:.6},\n  \"max_dP\": {:.6e},\n  \"max_dL_tot\": {:.6e},\n  \"suspect_tol\": {:.1e},\n  \"top_candidates\": {}\n}}\n",
         campaign.as_str(),
         if is_final { "DONE" } else { "RUNNING" },
         threads,
@@ -1232,11 +1312,11 @@ fn write_manifest_and_progress(
 
     let v_denom = stats.verified.max(1) as f64;
     let (metric_lbl, active_lbl, extra_lbl) = match campaign {
-        Campaign::RocheBreakup | Campaign::SpinBreakup => ("mass_loss", "mass_loss > 0", "fragments > 1"),
-        Campaign::EjectaBeta | Campaign::EjectaBetaHires => ("beta", "m_ej > 0", "beta > 1.0"),
+        Campaign::RocheBreakup | Campaign::SpinBreakup | Campaign::SpinBreakupN500 => ("mass_loss", "mass_loss > 0", "fragments > 1"),
+        Campaign::EjectaBeta | Campaign::EjectaBetaHires | Campaign::EjectaBetaN500 => ("beta", "m_ej > 0", "beta > 1.0"),
     };
     let progress_md = format!(
-        "# rubble-bench v3.3.0 Explorer Progress — `{}`\n\n\
+        "# rubble-bench v3.5.0 Explorer Progress — `{}`\n\n\
          - **Status:** `{}`\n\
          - **Elapsed / Budget:** `{:.1}s / {:.1}s`\n\
          - **Total runs:** `{}` (`Stage 1 = {}`, `Stage 2 = {}`)\n\
@@ -1466,7 +1546,7 @@ pub fn run_explorer(
     let use_threads = threads.max(1);
     let use_budget = budget_sec.max(5.0);
     println!(
-        "rubble_bench_core v3.3.0 Autonomous Explorer | campaign='{}' | threads={} | budget={:.1}s | elite_cap={} | out='{}'",
+        "rubble_bench_core v3.5.0 Autonomous Explorer | campaign='{}' | threads={} | budget={:.1}s | elite_cap={} | out='{}'",
         campaign.as_str(),
         use_threads,
         use_budget,

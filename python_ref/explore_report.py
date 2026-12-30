@@ -1,4 +1,4 @@
-"""Zero-dependency streaming Discovery Report & SVG Map for rubble-bench v3.3.0 Explorer.
+"""Zero-dependency streaming Discovery Report & SVG Map for rubble-bench v3.5.0 Explorer.
 
 Usage:
     python -m python_ref.explore_report <explore_dir>
@@ -76,7 +76,7 @@ def _reservoir_push(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Generate streaming discovery report & SVG map for rubble-bench v3.3.0 explorer"
+        description="Generate streaming discovery report & SVG map for rubble-bench v3.5.0 explorer"
     )
     parser.add_argument("explore_dir", help="Path to runs/explore_<campaign>_<ts>")
     args = parser.parse_args()
@@ -158,7 +158,7 @@ def main() -> int:
                     campaign = "spin_breakup"
             if campaign == "roche_breakup":
                 x_key, y_key = "q_over_r_roche", "mu_s"
-            elif campaign == "spin_breakup":
+            elif campaign in ("spin_breakup", "spin_breakup_n500"):
                 x_key, y_key = "spin0", "c_adh"
             else:
                 x_key, y_key = "v_imp", "c_adh"
@@ -241,7 +241,7 @@ def main() -> int:
                 elif spin0 > 0.15:
                     sg["pro"][0] += prim
                     sg["pro"][1] += 1.0
-            elif campaign == "spin_breakup":
+            elif campaign in ("spin_breakup", "spin_breakup_n500"):
                 if prim > 0.0:
                     n_active_primary += 1
                 if int(_safe_float(r.get("fragments"), 1.0)) > 1:
@@ -272,7 +272,7 @@ def main() -> int:
                     n_active_primary += 1
                 if prim > 1.0:
                     n_active_extra += 1
-                ej_thresh = 0.004 if campaign == "ejecta_beta_hires" else 0.01
+                ej_thresh = 0.002 if campaign == "ejecta_beta_n500" else (0.004 if campaign == "ejecta_beta_hires" else 0.01)
                 if m_ej_val > ej_thresh and frags_val >= 2:
                     real_ej_count += 1
                     if prim > real_ej_max_beta:
@@ -352,7 +352,7 @@ def main() -> int:
                 findings_lines.append(
                     f"- **Spin effect (retrograde `<-0.15` vs prograde `>+0.15`):** mean mass loss `{rt:.3f}` vs `{pr:.3f}` (`delta = {pr - rt:+.3f}`)."
                 )
-        elif campaign == "spin_breakup":
+        elif campaign in ("spin_breakup", "spin_breakup_n500"):
             dist_lines.append(
                 f"- **`mass_loss` distribution (`n={verified_count:,}` verified, {q_note}):** "
                 f"min `{p_min:.3f}` | p50 `{_percentile(primary_reservoir, 0.50):.3f}` | "
@@ -394,7 +394,7 @@ def main() -> int:
             )
             rej_max = f"`{real_ej_max_beta:.3f}`" if real_ej_count > 0 else "`n/a`"
             reb_max = f"`{rebound_max_beta:.3f}`" if rebound_count > 0 else "`n/a`"
-            ej_lbl = "0.004" if campaign == "ejecta_beta_hires" else "0.01"
+            ej_lbl = "0.002" if campaign == "ejecta_beta_n500" else ("0.004" if campaign == "ejecta_beta_hires" else "0.01")
             dist_lines.append(
                 f"- **Real ejecta (`m_ej > {ej_lbl}`, `frags >= 2`):** `{real_ej_count:,}/{verified_count:,}` "
                 f"(**{100.0 * real_ej_count / n_v:.1f}%**), max `beta =` {rej_max}"
@@ -419,7 +419,7 @@ def main() -> int:
     elapsed = _safe_float(manifest.get("elapsed_sec"))
     rate_str = f" (`{total_rows / elapsed:.1f} runs/s`)" if elapsed > 1e-6 else ""
     md: List[str] = [
-        f"# rubble-bench v3.3.0 Discovery Report — `{campaign}`",
+        f"# rubble-bench v3.5.0 Discovery Report — `{campaign}`",
         "",
         f"- **Directory:** `{out_dir}`",
         f"- **Total runs:** `{total_rows:,}` (`Stage 1 = {stage1_all:,}`, `Stage 2 = {stage2_all:,}`)",
@@ -452,7 +452,7 @@ def main() -> int:
                 f"| {_safe_float(r['primary_metric']):.3f} | {_safe_float(r['m_lr_frac']):.3f} "
                 f"| {r['fragments']} | {_safe_float(r['anomaly_score']):.3f} | {_safe_float(r['dL_tot']):.1e} |"
             )
-    elif campaign == "spin_breakup":
+    elif campaign in ("spin_breakup", "spin_breakup_n500"):
         md.append("| Rank | Run | Stage | `spin0` | `c_adh` | `mu_s` | `mu_r` | `mass_loss` | `M_lr` | Frags | `score` | `|dL_tot|` |")
         md.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
         for idx, r in enumerate(top10, 1):
@@ -473,7 +473,7 @@ def main() -> int:
                 f"| {_safe_float(r['m_ej_frac']):.3f} | {r['fragments']} | {_safe_float(r['anomaly_score']):.3f} | {_safe_float(r['dL_tot']):.1e} |"
             )
 
-    if campaign in ("ejecta_beta", "ejecta_beta_hires") and real_ej_heap:
+    if campaign in ("ejecta_beta", "ejecta_beta_hires", "ejecta_beta_n500") and real_ej_heap:
         real_top10 = [e[2] for e in sorted(real_ej_heap, key=lambda x: x[0], reverse=True)]
         md.extend([
             "",
@@ -515,7 +515,7 @@ def main() -> int:
         ref_label = "Fluid Roche (1.0)"
         metric_name = "mass_loss_frac"
         c_max = 1.0
-    elif campaign == "spin_breakup":
+    elif campaign in ("spin_breakup", "spin_breakup_n500"):
         x_key, y_key = "spin0", "c_adh"
         x_label, y_label = "Initial Spin spin0 (units of critical omega_c)", "Cohesion c_adh"
         x_min, x_max = 0.35, 2.25
@@ -546,7 +546,7 @@ def main() -> int:
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" font-family="system-ui, -apple-system, Segoe UI, sans-serif">',
         f'<rect width="{w}" height="{h}" fill="#0f172a"/>',
         f'<text x="{w / 2:.1f}" y="26" fill="#f8fafc" font-size="16" font-weight="700" text-anchor="middle">'
-        f'rubble-bench v3.3.0 Explorer Map — {html.escape(campaign)}</text>',
+        f'rubble-bench v3.5.0 Explorer Map — {html.escape(campaign)}</text>',
         f'<text x="{w / 2:.1f}" y="44" fill="#94a3b8" font-size="11" text-anchor="middle">'
         f'{verified_count:,} verified  |  {suspect_count:,} num-suspect  |  {friction_suspect_count:,} fric-suspect  |  color = {html.escape(metric_name)}{html.escape(s2_note)}</text>',
         f'<rect x="{ml}" y="{mt}" width="{pw}" height="{ph}" fill="#1e293b" stroke="#334155" stroke-width="1"/>',

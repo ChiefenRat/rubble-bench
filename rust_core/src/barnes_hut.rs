@@ -8,6 +8,7 @@
 //! faster than exact `O(N^2)` starting near `N >= 1500..2000` at `theta = 0.5`).
 //! Setting `theta <= 0.0` forces exact leaf-by-leaf evaluation matching `gravity_exact_f64`.
 
+use std::io::{self, Write};
 use std::time::Instant;
 
 use crate::{compute_accelerations_f64, SplitMix64};
@@ -432,9 +433,9 @@ fn rel_error_stats(exact: &[[f64; 3]], approx: &[[f64; 3]]) -> (f64, f64) {
     ((sum_sq / (n as f64)).sqrt(), max_e)
 }
 
-/// Benchmark exact `O(N^2)` vs Barnes-Hut octree across `N = 250, 500, 1000, 2000, 5000`.
+/// Benchmark exact `O(N^2)` vs Barnes-Hut octree across `N = 250..20000` (flushed live per row).
 pub fn bench_gravity() {
-    println!("rubble-bench v3.4.0 Barnes-Hut Self-Gravity Benchmark (eps = 0.05)");
+    println!("rubble-bench v3.5.0 Barnes-Hut Self-Gravity Benchmark (eps = 0.05)");
     println!(
         "{:>5} | {:>8} | {:>8} {:>7} | {:>9} {:>9} | {:>8} {:>7} | {:>9} {:>9}",
         "N", "exact_ms", "bh05_ms", "spd05", "rms05", "max05", "bh03_ms", "spd03", "rms03", "max03"
@@ -445,7 +446,7 @@ pub fn bench_gravity() {
     let mut tree = BarnesHutTree::new();
     let mut acc_bh = Vec::new();
 
-    for &n in &[250usize, 500, 1000, 2000, 5000] {
+    for &n in &[250usize, 500, 1000, 2000, 5000, 10000, 15000, 20000] {
         let mut rng = SplitMix64::new(12345_u64.wrapping_add(n as u64));
         let mut positions = Vec::with_capacity(n);
         let mut masses = Vec::with_capacity(n);
@@ -461,7 +462,7 @@ pub fn bench_gravity() {
             masses.push((1.0 / (n as f64)) * (0.5 + rng.next_f64()));
         }
 
-        let reps = if n <= 1000 { 5 } else { 2 };
+        let reps = if n <= 1000 { 5 } else if n <= 5000 { 2 } else { 1 };
 
         let acc_ex = gravity_exact_f64(&positions, &masses, eps);
         let t0 = Instant::now();
@@ -499,6 +500,7 @@ pub fn bench_gravity() {
             rms03,
             max03
         );
+        let _ = io::stdout().flush();
     }
 
     println!();
