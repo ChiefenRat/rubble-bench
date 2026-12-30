@@ -146,3 +146,32 @@ Cohesion cross-check (`seed = 1001`, `spin0 = 1.40`, `mu_r = 0.005`, `t_end = 3.
 
 
 
+## F-013 — Real-Hardware Barnes-Hut Octree Crossover (`v3.5.0`, i9-13900F)
+
+- **Benchmark:** `rubble_bench_core.exe --bench-gravity` (`eps = 0.05`, Rust `1.101.0`, zero external crates, flat-arena `Vec<BhNode>` octree)
+- **Measured scaling (`theta = 0.5` vs exact `O(N^2)`):**
+  - `N = 5,000`: `11.991 ms` exact vs `18.782 ms` (`0.64x`, `rms = 8.34e-3`)
+  - `N = 10,000`: `50.318 ms` exact vs `41.716 ms` (**`1.21x`**, `rms = 7.56e-3`)
+  - `N = 15,000`: `118.092 ms` exact vs `76.059 ms` (**`1.55x`**, `rms = 7.28e-3`)
+  - `N = 20,000`: `202.431 ms` exact vs `118.446 ms` (**`1.71x`**, `rms = 6.71e-3`)
+- **Tighter opening angle (`theta = 0.3`):** remains `0.50x` even at `N = 20,000` (`rms = 1.48e-3`).
+- **Takeaway:** On the i9-13900F, monopole Barnes-Hut at `theta = 0.5` crosses over between `N = 5,000` and `N = 10,000` (~`N = 7,500–8,000`) and reaches `1.71x` speedup at `N = 20,000` while trading exact `1e-15` Newton 3rd-law symmetry for `O(N log N)` speed. All production explorer campaigns remain on exact gravity for machine-precision conservation.
+
+## F-014 — `N`-Scaling Impact Momentum Transfer (`ejecta_beta_n500`, `N = 532` FCC)
+
+- **Run:** `explore_ejecta_beta_n500_1798551267` (Windows 11, 24 threads, Rust `1.101.0`, `SpatialGrid`, `N = 531` target grains + 1 impactor = `532`, 1 grain ≈ `0.00188` mass)
+- **Dataset:** `32,886` verified runs (`Stage 1 = 48`, `Stage 2 = 32,838`) in `3459.91s` (`9.5 runs/s`), `0` suspect, `max |dP| = 1.00e-15`, `max |dL_tot| = 3.61e-16`.
+- **Distribution (`beta`):** min `0.366` | p50 `0.882` | mean `0.937` (std `0.198`) | p90 `1.362` | max **`1.467`**.
+- **Active & real ejecta (`m_ej > 0.002`, `frags >= 2`):** `31,455` (`95.6%`) active; `31,077` (`94.5%`) real ejecta; **`5,451` (`16.6%`) with `beta > 1.0`** (up from `3.5%` at `N = 250`). Pure elastic rebounds (`m_ej == 0`, `frags == 1`): `1,431` (`4.4%`, max `beta = 1.379`).
+- **Peak real ejecta:** `beta = 1.467` (`v_imp = 1.17`, `b = 0.33`, `mu_s = 0.07`, `c_adh = 0.125`, `m_ej = 0.004`, `3` frags — low-speed cohesive glancing bounce).
+- **High-speed shattering (`v_imp = 6.26–6.75`, `mu_s = 0.00–0.04`):** **`102–132` fragments** (`m_ej = 0.232–0.267`, `beta = 0.664–0.911`, top `score = 1.087`).
+- **Cohesion (`c_adh < 0.04` vs `> 0.10`):** mean `beta` `0.879` vs `1.212` (**`delta = +0.333`**).
+
+## F-015 — `N`-Scaling Rotational Breakup Cliff (`spin_breakup_n500`, `N = 531` FCC)
+
+- **Run:** `explore_spin_breakup_n500_1798547803` (Windows 11, 24 threads, Rust `1.101.0`, `SpatialGrid`, `substeps = 4` / `dt_eff = 0.0015` on contact)
+- **Dataset:** `24,228` verified runs (`Stage 1 = 48`, `Stage 2 = 24,180`) in `3463.74s` (`7.0 runs/s`), `0` suspect, `max |dP| = 1.35e-15`, `max |dL_tot| = 3.18e-14`.
+- **Distribution (`mass_loss`):** min `0.000` | p50 `0.478` | p90 `0.966` | max `0.987` (`21,701` = `89.6%` shedding).
+- **50/50 cliff shifted downward with resolution:** **`spin0 = 1.35–1.38 omega_c`** (`24–40` frags, `score = 2.224`), down from `1.41–1.42 omega_c` at `N = 249`!
+- **Stage-2 selection-bias caveat (must audit at fixed `spin0` slices):** Pooled means invert compared to `N = 249` (`c_adh < 0.02` vs `> 0.05`: `0.465 vs 0.535`, `delta = +0.071`; `mu_s < 0.3` vs `> 0.6`: `0.424 vs 0.499`, `delta = +0.075`). Do **not** treat pooled means as physical inversions until verified inside fixed `0.02`-wide `spin0` bins using `audit_spin_n500_slices.py`.
+
