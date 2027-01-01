@@ -181,3 +181,9 @@ Cohesion cross-check (`seed = 1001`, `spin0 = 1.40`, `mu_r = 0.005`, `t_end = 3.
 - At spin0 = 1.38, mu_s = 0.80 <= mu_s = 0.15 in 9/9 paired runs: mean delta -0.0232 (dt=0.00300), -0.0947 (dt=0.00150), -0.1016 (dt=0.00075).
 - At spin0 = 1.36, flat across friction (-0.0063, +0.0013, -0.0082).
 - Conclusion: No dt bug or v3.5.1 patch needed; higher friction still stabilizes breakup at N = 531. The +0.338..+0.488 marginal slice delta in v3.5.0 reflects Stage-2 multivariate confounding (Simpson's Paradox).
+
+## F-017 — Double-Tap Planetary Defense (`ejecta_double_tap`, v3.6.0)
+- Run: `explore_ejecta_double_tap_1798753036` (`19,418` verified `N = 251` runs, `0` suspect, `11.2 runs/s` on `24` threads, `max |dP| = 3.67e-15`, `max |dL_tot| = 2.15e-15`).
+- 70.7% cushioned (`13,726/19,418`, `delta_beta < 0`) vs 29.3% amplified (`5,692/19,418`, `delta_beta > 0`).
+- Top high-speed, low-cohesion cluster (`v_imp = 6.60-6.64`, `c_adh = 0.002-0.003`, `15-25` frags): `delta_beta = -0.762` to `-0.871` (`beta_tot = 0.509-0.565`).
+- Caveat: low-speed cohesive outliers (e.g., `v_imp = 1.44`, `delta_beta = +1.813`) skew the pooled mean positive (`+0.041`) and reflect potential `t_snap` rebound timing sensitivity.

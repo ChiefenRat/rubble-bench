@@ -1,4 +1,4 @@
-"""Zero-dependency streaming Discovery Report & SVG Map for rubble-bench v3.5.0 Explorer.
+"""Zero-dependency streaming Discovery Report & SVG Map for rubble-bench v3.6.0 Explorer.
 
 Usage:
     python -m python_ref.explore_report <explore_dir>
@@ -76,7 +76,7 @@ def _reservoir_push(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Generate streaming discovery report & SVG map for rubble-bench v3.5.0 explorer"
+        description="Generate streaming discovery report & SVG map for rubble-bench v3.6.0 explorer"
     )
     parser.add_argument("explore_dir", help="Path to runs/explore_<campaign>_<ts>")
     args = parser.parse_args()
@@ -144,6 +144,9 @@ def main() -> int:
     rebound_count = 0
     rebound_max_beta = -math.inf
     heap_tie = 0
+    dtap_amp_n = 0
+    dtap_cush_n = 0
+    dtap_db_sum = 0.0
 
     with csv_path.open("r", encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
@@ -272,7 +275,7 @@ def main() -> int:
                     n_active_primary += 1
                 if prim > 1.0:
                     n_active_extra += 1
-                ej_thresh = 0.002 if campaign == "ejecta_beta_n500" else (0.004 if campaign == "ejecta_beta_hires" else 0.01)
+                ej_thresh = 0.002 if campaign == "ejecta_beta_n500" else (0.004 if campaign in ("ejecta_beta_hires", "ejecta_double_tap") else 0.01)
                 if m_ej_val > ej_thresh and frags_val >= 2:
                     real_ej_count += 1
                     if prim > real_ej_max_beta:
@@ -289,6 +292,13 @@ def main() -> int:
                 if prim > best_beta_val:
                     best_beta_val = prim
                     best_beta_row = r
+                if campaign == "ejecta_double_tap":
+                    db_val = _safe_float(r.get("secondary_metric"))
+                    dtap_db_sum += db_val
+                    if db_val > 0.0:
+                        dtap_amp_n += 1
+                    elif db_val < 0.0:
+                        dtap_cush_n += 1
                 if c_adh < 0.04:
                     sg["low_c"][0] += prim
                     sg["low_c"][1] += 1.0
@@ -394,7 +404,7 @@ def main() -> int:
             )
             rej_max = f"`{real_ej_max_beta:.3f}`" if real_ej_count > 0 else "`n/a`"
             reb_max = f"`{rebound_max_beta:.3f}`" if rebound_count > 0 else "`n/a`"
-            ej_lbl = "0.002" if campaign == "ejecta_beta_n500" else ("0.004" if campaign == "ejecta_beta_hires" else "0.01")
+            ej_lbl = "0.002" if campaign == "ejecta_beta_n500" else ("0.004" if campaign in ("ejecta_beta_hires", "ejecta_double_tap") else "0.01")
             dist_lines.append(
                 f"- **Real ejecta (`m_ej > {ej_lbl}`, `frags >= 2`):** `{real_ej_count:,}/{verified_count:,}` "
                 f"(**{100.0 * real_ej_count / n_v:.1f}%**), max `beta =` {rej_max}"
@@ -409,6 +419,12 @@ def main() -> int:
                     f"(`v_imp={_safe_float(best_beta_row['v_imp']):.2f}`, `b={_safe_float(best_beta_row['impact_b']):.2f}`, "
                     f"`mu_s={_safe_float(best_beta_row['mu_s']):.2f}`, `c_adh={_safe_float(best_beta_row['c_adh']):.3f}`)."
                 )
+            if campaign == "ejecta_double_tap":
+                findings_lines.append(
+                    f"- **Double-tap response (`delta_beta = beta_2 - beta_1`):** mean `{dtap_db_sum / n_v:+.3f}`; "
+                    f"**{dtap_amp_n:,}/{verified_count:,}** (**{100.0 * dtap_amp_n / n_v:.1f}%**) amplified (`delta_beta > 0`), "
+                    f"**{dtap_cush_n:,}/{verified_count:,}** (**{100.0 * dtap_cush_n / n_v:.1f}%**) cushioned (`delta_beta < 0`)."
+                )
             if sg["low_c"][1] > 0 and sg["high_c"][1] > 0:
                 lc = sg["low_c"][0] / sg["low_c"][1]
                 hc = sg["high_c"][0] / sg["high_c"][1]
@@ -419,7 +435,7 @@ def main() -> int:
     elapsed = _safe_float(manifest.get("elapsed_sec"))
     rate_str = f" (`{total_rows / elapsed:.1f} runs/s`)" if elapsed > 1e-6 else ""
     md: List[str] = [
-        f"# rubble-bench v3.5.0 Discovery Report — `{campaign}`",
+        f"# rubble-bench v3.6.0 Discovery Report — `{campaign}`",
         "",
         f"- **Directory:** `{out_dir}`",
         f"- **Total runs:** `{total_rows:,}` (`Stage 1 = {stage1_all:,}`, `Stage 2 = {stage2_all:,}`)",
@@ -463,7 +479,7 @@ def main() -> int:
                 f"| {r['fragments']} | {_safe_float(r['anomaly_score']):.3f} | {_safe_float(r['dL_tot']):.1e} |"
             )
     else:
-        md.append("| Rank | Run | Stage | `v_imp` | `b` | `mu_s` | `c_adh` | `beta` | `beta-1` | `m_ej` | Frags | `score` | `|dL_tot|` |")
+        md.append("| Rank | Run | Stage | `v_imp` | `b` | `mu_s` | `c_adh` | `beta_tot` | `delta_beta` | `m_ej` | Frags | `score` | `|dL_tot|` |" if campaign == "ejecta_double_tap" else "| Rank | Run | Stage | `v_imp` | `b` | `mu_s` | `c_adh` | `beta` | `beta-1` | `m_ej` | Frags | `score` | `|dL_tot|` |")
         md.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
         for idx, r in enumerate(top10, 1):
             md.append(
@@ -473,7 +489,7 @@ def main() -> int:
                 f"| {_safe_float(r['m_ej_frac']):.3f} | {r['fragments']} | {_safe_float(r['anomaly_score']):.3f} | {_safe_float(r['dL_tot']):.1e} |"
             )
 
-    if campaign in ("ejecta_beta", "ejecta_beta_hires", "ejecta_beta_n500") and real_ej_heap:
+    if campaign in ("ejecta_beta", "ejecta_beta_hires", "ejecta_beta_n500", "ejecta_double_tap") and real_ej_heap:
         real_top10 = [e[2] for e in sorted(real_ej_heap, key=lambda x: x[0], reverse=True)]
         md.extend([
             "",
@@ -546,7 +562,7 @@ def main() -> int:
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" font-family="system-ui, -apple-system, Segoe UI, sans-serif">',
         f'<rect width="{w}" height="{h}" fill="#0f172a"/>',
         f'<text x="{w / 2:.1f}" y="26" fill="#f8fafc" font-size="16" font-weight="700" text-anchor="middle">'
-        f'rubble-bench v3.5.0 Explorer Map — {html.escape(campaign)}</text>',
+        f'rubble-bench v3.6.0 Explorer Map — {html.escape(campaign)}</text>',
         f'<text x="{w / 2:.1f}" y="44" fill="#94a3b8" font-size="11" text-anchor="middle">'
         f'{verified_count:,} verified  |  {suspect_count:,} num-suspect  |  {friction_suspect_count:,} fric-suspect  |  color = {html.escape(metric_name)}{html.escape(s2_note)}</text>',
         f'<rect x="{ml}" y="{mt}" width="{pw}" height="{ph}" fill="#1e293b" stroke="#334155" stroke-width="1"/>',

@@ -1,4 +1,4 @@
-//! CLI runner for `rubble_bench_core` (v3.5.0 — SpatialGrid & Barnes-Hut Octree Capstone).
+//! CLI runner for `rubble_bench_core` (v3.6.0 — SpatialGrid & Barnes-Hut Octree Capstone).
 
 use std::env;
 use std::path::PathBuf;
@@ -252,7 +252,7 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
 }
 
 fn print_usage() {
-    println!("rubble_bench_core v3.5.0");
+    println!("rubble_bench_core v3.6.0");
     println!("Usage:");
     println!("  rubble_bench_core [--fixture kepler_e0|kepler_e05|fig8|plummer16|rubble_pair]");
     println!("                    [--precision fp64|fp32]");
@@ -262,7 +262,7 @@ fn print_usage() {
     println!("                    [--k-n <K> --e-n <E> --c-adh <C> --mu-s <MU_S> --mu-r <MU_R>]");
     println!("                    [--v-imp <V> --impact-b <B>]");
     println!("  rubble_bench_core --live [--port 9009] [--scenario filled_impact|tidal_disruption|accretion_disk|binary_merger] [--seed <S>]");
-    println!("  rubble_bench_core --explore roche_breakup|ejecta_beta|ejecta_beta_hires|ejecta_beta_n500|spin_breakup|spin_breakup_n500 [--threads <K>] [--budget-sec <S>] [--out-dir <path>] [--seed <S>]");
+    println!("  rubble_bench_core --explore roche_breakup|ejecta_beta|ejecta_beta_hires|ejecta_beta_n500|ejecta_double_tap|spin_breakup|spin_breakup_n500 [--threads <K>] [--budget-sec <S>] [--out-dir <path>] [--seed <S>]");
     println!("  rubble_bench_core --bench-broadphase");
     println!("  rubble_bench_core --bench-gravity");
 }

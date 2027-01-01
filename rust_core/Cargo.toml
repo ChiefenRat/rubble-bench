@@ -1,6 +1,6 @@
 [package]
 name = "rubble_bench_core"
-version = "3.5.0"
+version = "3.6.0"
 edition = "2021"
 description = "Zero-dependency Rust Velocity-Verlet + SSDEM granular contact core for rubble-bench Phase 5c"
 
